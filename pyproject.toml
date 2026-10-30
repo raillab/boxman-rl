@@ -1,0 +1,32 @@
+[project]
+name = "gym-boxman"
+version = "0.1.0"
+description = "BoxMan gridworld in JAX with a Gymnasium interface"
+requires-python = ">=3.11,<3.13"
+dependencies = [
+    "jax",
+    "numpy",
+    "gymnasium>=1.4",
+]
+
+[project.optional-dependencies]
+viz = ["pillow", "imageio[ffmpeg]"]
+
+[dependency-groups]
+dev = [
+    "pytest",
+    "scipy",
+    # needed only to run the reference environment in the tests
+    "gym==0.26.2",
+    "pygame",
+    "opencv-python-headless",
+    "gym-boxman[viz]",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-s"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
