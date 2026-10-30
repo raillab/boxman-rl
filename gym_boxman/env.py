@@ -305,8 +305,6 @@ def kenney_drawing():
     alien. (Every floor cell must look the same for the tables to work, so there is no checkerboard.)"""
     from PIL import Image, ImageDraw
 
-    blocks = ASSETS / 'kenney_isometric-blocks' / 'PNG' / 'Platformer tiles'
-    platformer = ASSETS / 'kenney_platformer-art-deluxe' / 'Base pack'
     sky = (150, 215, 245)
 
     def top_face(path, size=40, inset=4):
@@ -318,8 +316,8 @@ def kenney_drawing():
     def object_sprite(i, size):
         """A flat crate or coin, recoloured with its shading kept."""
         shape, colour = OBJECTS[i].split('_')
-        image = Image.open(platformer / 'Tiles' / 'box.png' if shape == 'square' else
-                           platformer / 'Items' / 'coinGold.png').convert('RGBA')
+        image = Image.open(ASSETS / 'box.png' if shape == 'square' else
+                           ASSETS / 'coinGold.png').convert('RGBA')
         image = image.crop(image.getbbox()).resize((size, size), Image.LANCZOS)
         grey = np.asarray(image.convert('L'), np.float32)
         white = np.percentile(grey[np.asarray(image.getchannel('A')) > 128], 90)
@@ -328,11 +326,11 @@ def kenney_drawing():
         out.putalpha(image.getchannel('A'))
         return out
 
-    grass = top_face(blocks / 'platformerTile_48.png')
+    grass = top_face(ASSETS / 'platformerTile_48.png')
     ImageDraw.Draw(grass).rectangle((0, 0, 39, 39), outline=(105, 160, 45))
-    mud = top_face(blocks / 'platformerTile_16.png')
+    mud = top_face(ASSETS / 'platformerTile_16.png')
     things = [object_sprite(i, 30) for i in range(6)]
-    alien = yellow_alien(Image.open(platformer / 'Player' / 'p1_front.png'))
+    alien = yellow_alien(Image.open(ASSETS / 'p1_front.png'))
     alien = alien.resize((round(alien.width * 36 / alien.height), 36), Image.LANCZOS)
 
     def draw(player, objects):

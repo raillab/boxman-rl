@@ -19,53 +19,48 @@ from PIL import Image, ImageDraw, ImageFilter, ImageFont, ImageOps
 
 from gym_boxman import env as bx
 
-ASSETS = Path(__file__).resolve().parents[1] / 'assets'
-BLOCKS = ASSETS / 'kenney_isometric-blocks' / 'PNG' / 'Platformer tiles'
-PLATFORMER = ASSETS / 'kenney_platformer-art-deluxe' / 'Base pack'
-UI = ASSETS / 'kenney_ui-pack'
-PARTICLES = ASSETS / 'kenney_particle-pack' / 'PNG (Transparent)'
-GRASS = BLOCKS / 'platformerTile_48.png'   # the top of the island
+ASSETS = Path(__file__).resolve().parents[1] / 'assets'  # all Kenney (CC0); see assets/LICENSE.txt
+GRASS = ASSETS / 'platformerTile_48.png'   # the top of the island
 WALL_SIDES = GRASS                         # the inner wall cells: grass blocks...
-WALL_TOP = BLOCKS / 'platformerTile_16.png'  # ...with the top of this mud block
-DIRT = BLOCKS / 'platformerTile_01.png'    # the layer under it
-CRATE = BLOCKS / 'platformerTile_22.png'   # squares
-COIN = PLATFORMER / 'Items' / 'coinGold.png'  # circles
-FLAT_CRATE = PLATFORMER / 'Tiles' / 'box.png'  # squares, in the inventory
-PLAYER = str(PLATFORMER / 'Player' / 'p1_{}.png')  # front, stand, duck, jump, hurt
-WALK = str(PLATFORMER / 'Player' / 'p1_walk' / 'PNG' / 'p1_walk{:02d}.png')
-CLOUDS = [PLATFORMER / 'Items' / f'cloud{i}.png' for i in (1, 2, 3)]
-SPARKLE = PARTICLES / 'star_06.png'
-TWINKLE = PARTICLES / 'star_07.png'  # the trail behind a flying object
-FLASH_STAR = PARTICLES / 'star_09.png'
-RING = PARTICLES / 'circle_02.png'
-TICK = UI / 'PNG' / 'Green' / 'Double' / 'icon_checkmark.png'
-CROSS = UI / 'PNG' / 'Red' / 'Double' / 'icon_cross.png'
-PANEL = UI / 'PNG' / 'Blue' / 'Double' / 'button_rectangle_depth_flat.png'
-SLOT = UI / 'PNG' / 'Grey' / 'Double' / 'button_square_depth_flat.png'
-FONT = UI / 'Font' / 'Kenney Future.ttf'
+WALL_TOP = ASSETS / 'platformerTile_16.png'  # ...with the top of this mud block
+DIRT = ASSETS / 'platformerTile_01.png'    # the layer under it
+CRATE = ASSETS / 'platformerTile_22.png'   # squares
+COIN = ASSETS / 'coinGold.png'             # circles
+FLAT_CRATE = ASSETS / 'box.png'            # squares, in the inventory
+PLAYER = str(ASSETS / 'p1_{}.png')         # front, stand, duck, jump, hurt
+WALK = str(ASSETS / 'p1_walk{:02d}.png')
+CLOUDS = [ASSETS / f'cloud{i}.png' for i in (1, 2, 3)]
+SPARKLE = ASSETS / 'star_06.png'
+TWINKLE = ASSETS / 'star_07.png'  # the trail behind a flying object
+FLASH_STAR = ASSETS / 'star_09.png'
+RING = ASSETS / 'circle_02.png'
+TICK = ASSETS / 'icon_checkmark.png'
+CROSS = ASSETS / 'icon_cross.png'
+PANEL = ASSETS / 'button_rectangle_depth_flat.png'
+SLOT = ASSETS / 'button_square_depth_flat.png'
+FONT = ASSETS / 'Kenney Future.ttf'
 
 # Sounds, with their volumes: soft footsteps (two per cell, alternating), a pop as the object leaves the ground, a
 # click as it lands in the inventory, and a rising or falling jingle with the verdict.
-FOOTSTEPS = [UI / 'Sounds' / 'tap-a.ogg', UI / 'Sounds' / 'tap-b.ogg']
-POP_SOUND = ASSETS / 'kenney_digital-audio' / 'Audio' / 'pepSound3.ogg'
-ARRIVE_SOUND = UI / 'Sounds' / 'switch-a.ogg'
-GOOD_SOUND = ASSETS / 'Jingle sounds (85 sounds)' / 'jingles_NES' / 'jingles_NES12.ogg'
-BAD_SOUND = ASSETS / 'Jingle sounds (85 sounds)' / 'jingles_NES' / 'jingles_NES11.ogg'
+FOOTSTEPS = [ASSETS / 'tap-a.ogg', ASSETS / 'tap-b.ogg']
+POP_SOUND = ASSETS / 'pepSound3.ogg'
+ARRIVE_SOUND = ASSETS / 'switch-a.ogg'
+GOOD_SOUND = ASSETS / 'jingles_NES12.ogg'
+BAD_SOUND = ASSETS / 'jingles_NES11.ogg'
 VOLUMES = {'footstep': 0.2, 'pop': 0.5, 'arrive': 0.4, 'verdict': 0.7}
 SAMPLE_RATE = 44100
 
 # Decoration, all outside the island: small floating islands and clouds. An islet is its screen position, its
 # scale, how hazy it is (0 near, 1 the colour of the sky), its blocks as (row, column) offsets, and its plants as
 # (block, sprite) pairs.
-ITEMS = PLATFORMER / 'Items'
 ISLETS = [
     ((255, 150), 0.26, 0.35, [(0, 0), (0, 1)], []),
     ((665, 140), 0.22, 0.4, [(0, 0)], []),
-    ((95, 255), 0.5, 0.1, [(0, 0), (0, 1)], [((0, 0), ITEMS / 'mushroomRed.png')]),
-    ((865, 270), 0.45, 0.15, [(0, 0), (1, 0)], [((1, 0), ITEMS / 'plant.png')]),
-    ((80, 565), 0.55, 0.0, [(0, 0), (0, 1), (1, 1)], [((0, 0), ITEMS / 'mushroomBrown.png'),
-                                                      ((1, 1), ITEMS / 'plant.png')]),
-    ((880, 575), 0.55, 0.0, [(0, 0), (1, 0), (1, 1)], [((0, 0), ITEMS / 'cactus.png')]),
+    ((95, 255), 0.5, 0.1, [(0, 0), (0, 1)], [((0, 0), ASSETS / 'mushroomRed.png')]),
+    ((865, 270), 0.45, 0.15, [(0, 0), (1, 0)], [((1, 0), ASSETS / 'plant.png')]),
+    ((80, 565), 0.55, 0.0, [(0, 0), (0, 1), (1, 1)], [((0, 0), ASSETS / 'mushroomBrown.png'),
+                                                      ((1, 1), ASSETS / 'plant.png')]),
+    ((880, 575), 0.55, 0.0, [(0, 0), (1, 0), (1, 1)], [((0, 0), ASSETS / 'cactus.png')]),
 ]
 BACK_CLOUDS = [(70, 120, 0), (850, 170, 1), (520, 120, 2), (110, 690, 1), (860, 705, 2)]  # x, y, which cloud
 FRONT_CLOUDS = [(330, 705, 2), (640, 700, 0)]  # in front of the island's base
