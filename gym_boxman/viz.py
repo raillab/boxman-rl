@@ -2,6 +2,7 @@
 
     python -m gym_boxman.viz episode.npz out.mp4
     python -m gym_boxman.viz episode.npz out.png --frame 7
+    python -m gym_boxman.viz episode.npz out.png --trajectory      # the whole path in one still
 
 Plain Python with Pillow; slow, and never used during training.
 """
@@ -123,8 +124,9 @@ def screen(cell):
 
 @lru_cache(maxsize=None)
 def sprite(path, scale=SCALE, anchor=CUBE_TOP, flip=False, yellow=False):
-    """An image scaled (and mirrored, and for the alien recoloured yellow), with the offset that puts `anchor` (in
-    unscaled pixels, or 'bottom' for the bottom centre, or 'centre') at the position it is pasted at."""
+    """The image at `path` scaled by `scale` (mirrored if `flip`, and recoloured yellow if `yellow`, for the alien),
+    with the offset that puts `anchor` (in unscaled pixels, or 'bottom' for the bottom centre, or 'centre') at the
+    position it is pasted at: (image, offset)."""
     image = Image.open(path).convert('RGBA')
     if yellow:
         image = bx.yellow_alien(image)
@@ -139,6 +141,7 @@ def sprite(path, scale=SCALE, anchor=CUBE_TOP, flip=False, yellow=False):
 
 
 def paste(canvas, item, position, alpha=1.0):
+    """Draw `item` (image, offset) onto `canvas` with its offset from `position`, at opacity `alpha`."""
     image, (dx, dy) = item
     if alpha < 1:
         image = image.copy()
@@ -148,7 +151,8 @@ def paste(canvas, item, position, alpha=1.0):
 
 @lru_cache(maxsize=None)
 def tinted(path, colour, scale, anchor):
-    """A sprite recoloured with its shading kept: its brighter parts take the colour, its shadows stay dark."""
+    """The sprite at `path` (scaled by `scale`, with `anchor` as for `sprite`) recoloured to `colour` (RGB) with its
+    shading kept: its brighter parts take the colour, its shadows stay dark."""
     image, offset = sprite(path, scale, anchor)
     grey = np.asarray(image.convert('L'), np.float32)
     white = np.percentile(grey[np.asarray(image.getchannel('A')) > 128], 90)
@@ -160,7 +164,8 @@ def tinted(path, colour, scale, anchor):
 
 @lru_cache(maxsize=None)
 def solid(path, colour, scale):
-    """A white shape (an icon or a particle) in one colour, centred on its position."""
+    """The white shape at `path` (an icon or a particle), scaled by `scale`, in `colour` (RGB), centred on its
+    position."""
     image, offset = sprite(path, scale, 'centre')
     out = Image.new('RGBA', image.size, colour + (255,))
     out.putalpha(image.getchannel('A'))
@@ -169,7 +174,8 @@ def solid(path, colour, scale):
 
 @lru_cache(maxsize=None)
 def thing(name, size=1.0):
-    """A recoloured crate (square), standing on its cell, or coin (circle), floating above it."""
+    """Object `name` (e.g. 'square_blue'), `size` times its usual size: a recoloured crate (square), standing on
+    its cell, or coin (circle), floating above it."""
     shape, colour = name.split('_')
     if shape == 'square':
         return tinted(CRATE, COLOURS[colour], size * CRATE_SCALE, (55.5, 96))  # anchored at the middle of its base
@@ -179,7 +185,8 @@ def thing(name, size=1.0):
 
 @lru_cache(maxsize=None)
 def icon(name, size=1.0):
-    """A flat, recoloured crate or coin for the inventory, centred on its position."""
+    """Object `name` as a flat, recoloured crate or coin for the inventory, `size` times its usual size, centred on
+    its position."""
     shape, colour = name.split('_')
     path, scale = (FLAT_CRATE, 0.5) if shape == 'square' else (COIN, 1.0)
     image, _ = tinted(path, COLOURS[colour], size * scale, 'centre')
@@ -189,7 +196,7 @@ def icon(name, size=1.0):
 
 @lru_cache(maxsize=None)
 def shadow(width):
-    """A soft dark ellipse on the ground."""
+    """A soft dark ellipse on the ground, `width` pixels across."""
     pad = 6
     image = Image.new('RGBA', (round(width) + 2 * pad, round(width * HALF_H / HALF_W) + 2 * pad), (0, 40, 30, 0))
     alpha = Image.new('L', image.size, 0)
@@ -217,7 +224,8 @@ def ledge():
 
 
 def panel(width, height, path=PANEL, border=24):
-    """A UI panel stretched to size, keeping its corners (nine-slice)."""
+    """The UI panel image at `path` stretched to `width` x `height` pixels, keeping its corners (`border` pixels
+    in from each edge) as they are (nine-slice)."""
     image = Image.open(path).convert('RGBA')
     w, h = image.size
     out = Image.new('RGBA', (width, height))
@@ -230,14 +238,17 @@ def panel(width, height, path=PANEL, border=24):
 
 
 @lru_cache(maxsize=None)
-def scenery():
-    """The sky, the clouds, the small islands and the island itself, with no inner walls."""
+def scenery(decorations=True, sky=True):
+    """The sky, the clouds, the small islands and the island itself, with no inner walls. Without `decorations`
+    there are no clouds or small islands, and without `sky` the background is transparent."""
     t = np.linspace(0, 1, SIZE[1])[:, None, None]
-    sky = (1 - t) * np.array(SKY[0]) + t * np.array(SKY[1])
-    back = Image.fromarray(np.broadcast_to(sky, (SIZE[1], SIZE[0], 3)).astype(np.uint8), 'RGB').convert('RGBA')
-    for x, y, i in BACK_CLOUDS:
+    colours = (1 - t) * np.array(SKY[0]) + t * np.array(SKY[1])
+    back = Image.fromarray(np.broadcast_to(colours, (SIZE[1], SIZE[0], 3)).astype(np.uint8), 'RGB').convert('RGBA')
+    if not sky:
+        back = Image.new('RGBA', SIZE)
+    for x, y, i in BACK_CLOUDS if decorations else []:
         paste(back, sprite(CLOUDS[i], 1.0, 'centre'), (x, y), alpha=0.9)
-    for islet in ISLETS:
+    for islet in ISLETS if decorations else []:
         back.alpha_composite(draw_islet(*islet))
     cells = sorted(itertools.product(range(1, 9), range(1, 9)), key=sum)
     for cell in cells:  # the layer under the island first, as it sits exactly where the next row's blocks go
@@ -252,13 +263,131 @@ def scenery():
             ImageDraw.Draw(checks).polygon([(x, y - HALF_H), (x + HALF_W, y), (x, y + HALF_H), (x - HALF_W, y)],
                                            fill=(0, 60, 0, CHECKER))
     back.alpha_composite(checks)
-    for x, y, i in FRONT_CLOUDS:
+    for x, y, i in FRONT_CLOUDS if decorations else []:
         paste(back, sprite(CLOUDS[i], 1.3, 'centre'), (x, y), alpha=0.85)
     return back
 
 
+def board(objects, decorations=True, sky=True):
+    """The island with its inner walls and the objects on their cells (`objects`, (6, 2) in the order of
+    `env.OBJECTS`), but no alien or HUD: the background for plots. `decorations` and `sky` are as for `scenery`."""
+    canvas = scenery(decorations, sky).copy()
+    for _, _, item, position, alpha in sorted(standing(objects), key=lambda item: item[:2]):
+        paste(canvas, item, position, alpha)
+    return canvas
+
+
+def standing(objects):
+    """The inner walls and the objects with their shadows, as (depth, layer, item, position, opacity) to draw from
+    back to front with anything else that stands on the island."""
+    items = [(r + c, 0, ledge(), screen((r, c)), 1.0) for r, c in np.argwhere(bx.BOARD[1:-1, 1:-1]) + 1]
+    for name, cell in zip(bx.OBJECTS, np.asarray(objects)):
+        items += [(sum(cell), 2, shadow(30 * SCALE), screen(cell), 1.0),
+                  (sum(cell), 3, thing(name), screen(cell), 1.0)]
+    return items
+
+
+ON_OBJECT_OPACITY = 0.5  # of the final alien in a trajectory still when it stands on the object it picked up
+
+
+def trajectory(episode, path=None, decorations=True, sky=True, task=False, label=None, ghosts=1, zoom=2):
+    """A still of a whole episode: a faded copy of the alien on each cell it visited (more solid as it goes, and
+    solid at the end, jumping for joy or hurt if it picked something up, and then a little see-through so that
+    the object shows), over a line along its path with arrows showing the direction. No inventory.
+
+    Args:
+        episode: a recorded episode (see `env.load_episode`).
+        path: where to save the image (any format Pillow writes, e.g. .png), or None not to save it.
+        decorations: draw the clouds and the small floating islands.
+        sky: draw the sky; without it the background is transparent and the image is cropped to its contents.
+        task: show the task at the top.
+        label: how to describe the task there (by default worked out from the mask, e.g. 'blue AND NOT square').
+        ghosts: draw a copy of the alien on every `ghosts`-th cell visited (the first and last always); 0 for only
+            the last.
+        zoom: size relative to the video's frames (2 gives 1920x1440).
+    Returns the image (RGBA).
+    """
+    # The cells visited, in order, without repeats from staying or bumping into walls.
+    visits = [0] + [t for t in range(1, len(episode.player))
+                    if tuple(episode.player[t]) != tuple(episode.player[t - 1])]
+    cells = [tuple(episode.player[t]) for t in visits]
+    shown = {0, len(visits) - 1} | (set(range(0, len(visits), ghosts)) if ghosts else set())
+    if not ghosts:
+        shown = {len(visits) - 1}
+    collected = int(episode.collected[-1])
+    items = standing(episode.objects[0])
+    for n, t in enumerate(visits):
+        if n not in shown:
+            continue
+        final = n == len(visits) - 1
+        facing = facing_at(episode, t)
+        if final and collected >= 0:
+            pose = PLAYER.format('jump' if episode.task[0][collected] else 'hurt')
+        elif final or facing is None:
+            pose = PLAYER.format('front' if facing is None else 'stand')
+        else:
+            pose = WALK.format(3)  # mid-stride
+        alpha = 0.25 + 0.45 * n / max(1, len(visits) - 1)
+        if final:  # see-through when on the object it picked up, so that the object shows
+            alpha = ON_OBJECT_OPACITY if collected >= 0 else 1.0
+        depth = sum(cells[n]) + 0.5
+        x, y = screen(cells[n])
+        items += [(depth, 2, shadow(34 * SCALE), (x, y), alpha),
+                  (depth, 4, sprite(pose, PLAYER_SCALE, 'bottom', facing == 'left', yellow=True), (x, y + 4), alpha)]
+
+    size = (SIZE[0] * zoom, SIZE[1] * zoom)
+    canvas = scenery(decorations, sky).resize(size, Image.LANCZOS)
+    canvas.alpha_composite(path_layer(cells, zoom))
+    layer = Image.new('RGBA', SIZE)
+    for _, _, item, position, alpha in sorted(items, key=lambda item: item[:2]):
+        paste(layer, item, position, alpha)
+    canvas.alpha_composite(layer.resize(size, Image.LANCZOS))
+    if task:
+        banner = Image.new('RGBA', SIZE)
+        draw_task(banner, label or describe(episode.task[0]))
+        canvas.alpha_composite(banner.resize(size, Image.LANCZOS))
+    if not sky:
+        box, pad = canvas.getbbox(), 20 * zoom
+        canvas = canvas.crop((max(box[0] - pad, 0), max(box[1] - pad, 0), min(box[2] + pad, size[0]),
+                              min(box[3] + pad, size[1])))
+    if path is not None:
+        canvas.save(path)
+    return canvas
+
+
+PATH_COLOUR, PATH_OUTLINE = (255, 255, 255), (40, 90, 30)
+
+
+def path_layer(cells, zoom):
+    """The line along `cells` (the cells visited, in order), on the ground, with a ring at the start and an arrow
+    halfway along each move, on a transparent layer the size of the frame enlarged by `zoom`."""
+    k = 3 * zoom  # drawn larger and shrunk, to smooth it
+    layer = Image.new('RGBA', (SIZE[0] * k, SIZE[1] * k))
+    draw = ImageDraw.Draw(layer)
+    points = [(x * k, y * k) for x, y in map(screen, cells)]
+    if len(points) > 1:
+        for colour, width in [(PATH_OUTLINE + (150,), 9), (PATH_COLOUR + (230,), 5)]:
+            draw.line(points, fill=colour, width=round(width * k), joint='curve')
+            for x, y in points[:1] + points[-1:]:  # round ends
+                r = width * k / 2
+                draw.ellipse((x - r, y - r, x + r, y + r), fill=colour)
+        for (x0, y0), (x1, y1) in zip(points, points[1:]):
+            mx, my = (x0 + x1) / 2, (y0 + y1) / 2
+            length = math.hypot(x1 - x0, y1 - y0)
+            ux, uy, a = (x1 - x0) / length, (y1 - y0) / length, 7 * k
+            draw.polygon([(mx + ux * a, my + uy * a), (mx - ux * a - uy * a, my - uy * a + ux * a),
+                          (mx - ux * a + uy * a, my - uy * a - ux * a)], fill=PATH_OUTLINE + (220,))
+    x, y = points[0]
+    r = 11 * k
+    draw.ellipse((x - r, y - r * HALF_H / HALF_W, x + r, y + r * HALF_H / HALF_W), outline=PATH_COLOUR + (230,),
+                 width=round(3 * k))
+    return layer.resize((SIZE[0] * zoom, SIZE[1] * zoom), Image.LANCZOS)
+
+
 def draw_islet(position, scale, haze, blocks, plants):
-    """A small floating island, on a transparent layer the size of the screen."""
+    """A small floating island, on a transparent layer the size of the screen: its top-back block's top face
+    centred at `position`, blocks `scale` times the size of the island's, blended `haze` of the way to the sky's
+    colour, with `blocks` as (row, column) offsets and `plants` as (block, sprite) pairs. See ISLETS."""
     layer = Image.new('RGBA', SIZE)
     half_w, half_h = 55.5 * scale, 32 * scale
 
@@ -283,6 +412,7 @@ def draw_islet(position, scale, haze, blocks, plants):
 
 @lru_cache(maxsize=None)
 def font(size):
+    """The HUD's font, `size` pixels high."""
     return ImageFont.truetype(str(FONT), size)
 
 
@@ -306,7 +436,8 @@ def describe(task):
 
 
 def facing_at(episode, t):
-    """'left' or 'right' after the last move up to state t, or None before the first."""
+    """Which way the alien faces in state t of `episode`: 'left' or 'right' after its last move, or None before
+    the first."""
     moves = [int(a) for a in episode.action[1:t + 1] if a < 4]
     if not moves:
         return None
@@ -314,7 +445,7 @@ def facing_at(episode, t):
 
 
 def run_frame(episode, t, a):
-    """The walk animation frame a fraction `a` of the way through the move into state t.
+    """The walk animation frame a fraction `a` of the way through the move into state t of `episode`.
 
     The cycle follows the distance walked, so the feet keep pace with the ground and carry on across steps.
     """
@@ -323,6 +454,7 @@ def run_frame(episode, t, a):
 
 
 def ease(x):
+    """`x` from 0 to 1, eased: fast at first, then slowing to a stop."""
     return 1 - (1 - x) ** 3
 
 
@@ -334,14 +466,16 @@ def progress(k, span):
 
 
 def kind(episode, t):
-    """What happens in the transition into state t: 'move', 'pickup' or 'end' (after a pick-up)."""
+    """What happens in `episode` in the transition into state t: 'move', 'pickup' or 'end' (after a pick-up)."""
     if episode.collected[t - 1] >= 0:
         return 'end'
     return 'pickup' if episode.collected[t] >= 0 else 'move'
 
 
 def character(episode, t, k, transition, frames_per_step):
-    """The alien's sprite, cell (fractional while walking), depth and hop height."""
+    """The alien k frames into `transition` (as from `kind`, or 'start' or 'settled') into state t of `episode`,
+    with `frames_per_step` frames per move (k=None: once it has finished): (sprite, cell (fractional while
+    walking), depth for drawing order, hop height)."""
     facing = facing_at(episode, t)
     flip = facing == 'left'
     cell, depth, hop = tuple(episode.player[t]), sum(episode.player[t]), 0.0
@@ -368,7 +502,15 @@ def character(episode, t, k, transition, frames_per_step):
 
 
 def draw(episode, t, k=None, label=None, frames_per_step=FRAMES_PER_STEP):
-    """The frame k frames into the transition from state t-1 to state t (k=None: once it has finished)."""
+    """A frame of the video, as a PIL image.
+
+    Args:
+        episode: a recorded episode (see `env.load_episode`).
+        t: the state the frame leads to (an index into the recorded states).
+        k: how many frames into the transition from state t-1 to state t, or None for once it has finished.
+        label: how to describe the task at the top (by default worked out from the mask).
+        frames_per_step: frames per move, for the walk.
+    """
     canvas = scenery().copy()
     transition = kind(episode, t) if t > 0 else 'start'
     if transition == 'end':
@@ -434,7 +576,8 @@ def flight(peak, p):
 
 
 def lifted(name, peak, where, k):
-    """The collected object k frames into the pick-up, while it pops up and flies: (item, position)."""
+    """Object `name` k frames into its pick-up, while it pops up from `where` (its cell on screen) to `peak` and
+    then flies to the inventory: (item, position)."""
     if k < FLIGHT[0]:
         p = progress(k, POP)
         overshoot = 1 + 2.7 * (p - 1) ** 3 + 1.7 * (p - 1) ** 2  # eases out, past the top and back
@@ -474,7 +617,8 @@ def glow(colour, p):
 
 
 def draw_sparkles(canvas, where, colour, p):
-    """Eight stars flying out from the object and fading, half white and half in its colour."""
+    """Eight stars drawn on `canvas`, flying out from `where` and fading as p goes from 0 to 1, half white and
+    half in `colour`."""
     for i in range(8):
         angle = 2 * math.pi * (i + 0.5) / 8
         distance = 20 + 60 * ease(p)
@@ -484,15 +628,21 @@ def draw_sparkles(canvas, where, colour, p):
         paste(canvas, star, (x, y), alpha=min(1.0, 2.5 * (1 - p)))
 
 
-def draw_hud(canvas, episode, collected, arrival, verdict, label):
-    """The task at the top, and the inventory slot with its verdict in the corner."""
-    text = 'TASK: ' + (label or describe(episode.task[0]))
+def draw_task(canvas, task):
+    """`task` (text, e.g. 'blue AND NOT square') in a panel at the top of `canvas`."""
+    text = 'TASK: ' + task
     width = round(font(26).getlength(text)) + 56
     top, height = TASK_PANEL
     canvas.alpha_composite(panel(width, height), ((SIZE[0] - width) // 2, top))
     ImageDraw.Draw(canvas).text((SIZE[0] // 2, top + (height - DEPTH) / 2), text, font=font(26), fill=TEXT_COLOUR,
                                 anchor='mm', stroke_width=2, stroke_fill=TEXT_OUTLINE)
 
+
+def draw_hud(canvas, episode, collected, arrival, verdict, label):
+    """The HUD on `canvas`: the task at the top (`label`, or worked out from the mask of `episode`), and in the
+    corner the inventory slot, holding object `collected` (an index, or -1 for none) as it lands (`arrival` from
+    0 to 1), with the tick or cross popping up as `verdict` goes from 0 to 1."""
+    draw_task(canvas, label or describe(episode.task[0]))
     left, top, width, height = INVENTORY
     canvas.alpha_composite(panel(width, height), (left, top))
     canvas.alpha_composite(panel(SLOT_WIDTH, SLOT_WIDTH, SLOT, 16), SLOT_CORNER)
@@ -508,7 +658,8 @@ def draw_hud(canvas, episode, collected, arrival, verdict, label):
 
 
 def frames(episode, label=None, frames_per_step=FRAMES_PER_STEP):
-    """All the frames of the video, as PIL images."""
+    """All the frames of the video of `episode`, as PIL images; `label` and `frames_per_step` are as for
+    `draw`."""
     for _ in range(START_HOLD):
         yield draw(episode, 0, label=label)
     for t in range(1, len(episode.player)):
@@ -521,7 +672,16 @@ def frames(episode, label=None, frames_per_step=FRAMES_PER_STEP):
 
 
 def write_video(episode, path, label=None, fps=FPS, frames_per_step=FRAMES_PER_STEP, audio=True):
-    """Write the episode as an MP4, with sound unless `audio` is False."""
+    """Write the video of an episode as an MP4.
+
+    Args:
+        episode: a recorded episode (see `env.load_episode`).
+        path: the .mp4 file to write.
+        label: how to describe the task at the top (by default worked out from the mask).
+        fps: frames per second.
+        frames_per_step: frames per move (a pick-up always takes PICKUP_FRAMES).
+        audio: add the footsteps, pops and jingles.
+    """
     import imageio.v2 as imageio
     with tempfile.TemporaryDirectory() as tmp:
         silent = Path(tmp) / 'silent.mp4' if audio else path
@@ -536,20 +696,22 @@ def write_video(episode, path, label=None, fps=FPS, frames_per_step=FRAMES_PER_S
 
 
 def ffmpeg():
+    """The path of the ffmpeg program that comes with imageio."""
     import imageio_ffmpeg
     return imageio_ffmpeg.get_ffmpeg_exe()
 
 
 @lru_cache(maxsize=None)
 def sound(path):
-    """A sound file decoded to mono float samples at SAMPLE_RATE."""
+    """The sound file at `path` decoded to mono float samples at SAMPLE_RATE."""
     raw = subprocess.run([ffmpeg(), '-v', 'error', '-i', str(path), '-f', 'f32le', '-ac', '1', '-ar',
                           str(SAMPLE_RATE), '-'], capture_output=True, check=True).stdout
     return np.frombuffer(raw, np.float32)
 
 
 def sound_events(episode, frames_per_step=FRAMES_PER_STEP):
-    """(frame, sound file, volume) for each sound in the video, following the same timeline as `frames`."""
+    """The sounds in the video of `episode` with `frames_per_step` frames per move, following the same timeline
+    as `frames`: ([(frame, sound file, volume)], the video's length in frames)."""
     events, frame, footsteps = [], START_HOLD, 0
     for t in range(1, len(episode.player)):
         transition = kind(episode, t)
@@ -567,7 +729,8 @@ def sound_events(episode, frames_per_step=FRAMES_PER_STEP):
 
 
 def write_soundtrack(episode, path, fps=FPS, frames_per_step=FRAMES_PER_STEP):
-    """Mix the episode's sounds into a 16-bit mono WAV file as long as its video."""
+    """Mix the sounds of `episode` into a 16-bit mono WAV file at `path`, as long as its video at `fps` frames
+    per second with `frames_per_step` frames per move."""
     events, length = sound_events(episode, frames_per_step)
     mix = np.zeros(round(length / fps * SAMPLE_RATE), np.float32)
     for frame, path_, volume in events:
@@ -582,22 +745,32 @@ def write_soundtrack(episode, path, fps=FPS, frames_per_step=FRAMES_PER_STEP):
 
 
 def write_frame(episode, step, path, label=None):
-    """A still of the board once step `step` (an index into the recorded states) has finished."""
+    """Save to `path` a still of `episode` once step `step` (an index into the recorded states) has finished,
+    with the task described as `label` (by default worked out from the mask)."""
     draw(episode, step, label=label).save(path)
 
 
 def main():
+    """The command line: see the top of this file, or run with --help."""
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('episode', help='an episode saved with env.save_episode')
-    parser.add_argument('out', help='an .mp4 file, or an image file with --frame')
+    parser.add_argument('out', help='an .mp4 file, or an image file with --frame or --trajectory')
     parser.add_argument('--frame', type=int, help='write one still frame at this step instead of a video')
+    parser.add_argument('--trajectory', action='store_true', help='write a still of the whole path instead')
+    parser.add_argument('--task', action='store_true', help='with --trajectory, show the task at the top')
+    parser.add_argument('--no-sky', action='store_true', help='with --trajectory, a transparent background')
+    parser.add_argument('--no-decorations', action='store_true', help='with --trajectory, no clouds or islands')
+    parser.add_argument('--ghosts', type=int, default=1, help='with --trajectory, a ghost every N cells (0: none)')
     parser.add_argument('--label', help='how to describe the task (default: worked out from the mask)')
     parser.add_argument('--fps', type=int, default=FPS)
     parser.add_argument('--frames-per-step', type=int, default=FRAMES_PER_STEP)
     parser.add_argument('--no-audio', action='store_true', help='write the video without sound')
     args = parser.parse_args()
     episode = bx.load_episode(args.episode)
-    if args.frame is not None:
+    if args.trajectory:
+        trajectory(episode, args.out, decorations=not args.no_decorations, sky=not args.no_sky, task=args.task,
+                   label=args.label, ghosts=args.ghosts)
+    elif args.frame is not None:
         write_frame(episode, args.frame, args.out, args.label)
     else:
         write_video(episode, args.out, args.label, args.fps, args.frames_per_step, audio=not args.no_audio)

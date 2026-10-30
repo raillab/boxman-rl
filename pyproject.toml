@@ -11,6 +11,8 @@ dependencies = [
 
 [project.optional-dependencies]
 viz = ["pillow", "imageio[ffmpeg]"]
+# figures of results (value functions) over the isometric board
+plots = ["gym-boxman[viz]", "scipy", "matplotlib"]
 # JAX on an NVIDIA GPU (Linux): CUDA comes in the wheels, so only the NVIDIA driver is needed
 cuda = ["jax[cuda12]"]
 
@@ -22,7 +24,7 @@ dev = [
     "gym==0.26.2",
     "pygame",
     "opencv-python-headless",
-    "gym-boxman[viz]",
+    "gym-boxman[viz,plots]",
 ]
 
 [tool.pytest.ini_options]
