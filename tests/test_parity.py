@@ -26,6 +26,8 @@ EXTENSION_START_POSITIONS = {
     "crate_purple": (8, 1),
     "circle_blue": (1, 8),
 }
+# Where the reference really puts things with those positions (see the quirk test), by name, for the JAX version.
+PAPER_START = {"player": (3, 4), **bx.PAPER_OBJECTS}
 
 step = jax.jit(partial(bx.step, end_on_pickup=False))  # the reference's rules (BoxMan-v0)
 observe = jax.jit(partial(bx.observe, sprites="original"))  # the reference's sprites
@@ -170,11 +172,24 @@ def test_reference_fixed_start_positions_quirk():
     assert player == (3, 4)  # the 'crate_beige' entry
     assert dict(zip(bx.OBJECTS, objects)) == landed
 
-    # The JAX version lands things in the same places and draws the same picture.
-    jax_player, jax_objects = bx.start_positions(EXTENSION_START_POSITIONS)
+    # That is the papers' layout; given it by name, the JAX version draws the same picture.
+    assert landed == bx.PAPER_OBJECTS
+    jax_player, jax_objects = bx.start_positions(PAPER_START)
     assert tuple(jax_player) == player and [tuple(o) for o in jax_objects] == objects
     state = bx.reset(jax.random.key(0), bx.ANY, objects=jax_objects, player=jax_player)
     assert np.abs(np.asarray(observe(state), int) - warp(raw)).max() <= 1
+
+    # The JAX version matches by name, whatever the order of the keys, with 'crate' standing for 'square'.
+    jax_player, jax_objects = bx.start_positions(EXTENSION_START_POSITIONS)
+    named = {key.replace("crate_", "square_"): cell for key, cell in EXTENSION_START_POSITIONS.items()}
+    assert tuple(jax_player) == named["player"] == (6, 3)
+    assert [tuple(o) for o in jax_objects] == [named[name] for name in bx.OBJECTS]
+    shuffled = dict(reversed(list(EXTENSION_START_POSITIONS.items())))
+    assert all((a == b).all() for a, b in zip(bx.start_positions(shuffled), bx.start_positions(EXTENSION_START_POSITIONS)))
+    for bad in [{**PAPER_START, "square_blue": (8, 1), "crate_blue": (8, 1)}, {"player": (1, 1)},
+                {**PAPER_START, "triangle_red": (2, 2)}]:
+        with pytest.raises(ValueError):
+            bx.start_positions(bad)
 
     # With the default changePlayerPos=True (as in the extension's training code) the player is random.
     env = CollectEnv(start_positions=EXTENSION_START_POSITIONS)
@@ -375,14 +390,14 @@ def test_end_on_pickup():
 
     # Through the wrappers, as registered: v1 ends on the pick-up, v0 one step later.
     import gymnasium
-    player, _ = bx.start_positions(EXTENSION_START_POSITIONS)
+    player, _ = bx.start_positions(PAPER_START)
     actions = path_to(player, (1, 1)) + [4]  # to the beige square, and pick it up
     for name, extra in [("BoxMan-v1", 0), ("BoxMan-v0", 1)]:
-        env = gymnasium.make(name, task=bx.BEIGE, start_positions=EXTENSION_START_POSITIONS, random_player=False)
+        env = gymnasium.make(name, task=bx.BEIGE, start_positions=PAPER_START, random_player=False)
         env.reset(seed=0)
         ends = [env.step(a)[1:3] for a in actions + [0] * extra]
         assert [t for _, t in ends] == [False] * (len(ends) - 1) + [True] and ends[-1][0] == pytest.approx(2.0)
-        envs = gymnasium.make_vec(name, num_envs=2, task=bx.BEIGE, start_positions=EXTENSION_START_POSITIONS,
+        envs = gymnasium.make_vec(name, num_envs=2, task=bx.BEIGE, start_positions=PAPER_START,
                                   random_player=False)
         envs.reset(seed=0)
         ends = [envs.step(np.full(2, a))[2] for a in actions + [0] * extra]
@@ -446,15 +461,15 @@ from gym_boxman.gym import BoxManEnv, BoxManVectorEnv  # noqa: E402
 
 def test_gym_check_env():
     check_env(BoxManEnv(task=bx.BLUE & ~bx.SQUARE, slip_prob=0.1, max_steps=20, render_mode="rgb_array"))
-    check_env(BoxManEnv(start_positions=EXTENSION_START_POSITIONS), skip_render_check=True)
+    check_env(BoxManEnv(start_positions=PAPER_START), skip_render_check=True)
 
 
 def test_gym_episode():
     """Walk from the extension start to the beige square at (1, 1) and pick it up."""
-    player, objects = bx.start_positions(EXTENSION_START_POSITIONS)
+    player, objects = bx.start_positions(PAPER_START)
     actions = path_to(player, (1, 1)) + [4, 0]
     for task, final_reward in [(bx.BEIGE, 2.0), (bx.BLUE, -0.1)]:
-        env = BoxManEnv(task=task, start_positions=EXTENSION_START_POSITIONS, random_player=False,
+        env = BoxManEnv(task=task, start_positions=PAPER_START, random_player=False,
                         render_mode="rgb_array", sprites="original", end_on_pickup=False)
         obs, info = env.reset(seed=0)
         state = bx.reset(jax.random.key(0), task, objects=objects, player=player)
@@ -467,7 +482,7 @@ def test_gym_episode():
             assert reward == pytest.approx(final_reward if terminated else -0.1)
 
     # The time limit truncates; the player is random with random_player=True (the default).
-    env = BoxManEnv(max_steps=3, start_positions=EXTENSION_START_POSITIONS)
+    env = BoxManEnv(max_steps=3, start_positions=PAPER_START)
     players = set()
     for seed in range(20):
         env.reset(seed=seed)
@@ -481,14 +496,14 @@ def test_gym_episode():
 @pytest.mark.parametrize("mode", [AutoresetMode.NEXT_STEP, AutoresetMode.SAME_STEP])
 def test_gym_vector_env(mode):
     tasks = np.stack([bx.BEIGE, bx.BLUE, bx.SQUARE, bx.ANY])
-    envs = BoxManVectorEnv(4, task=tasks, start_positions=EXTENSION_START_POSITIONS, random_player=False,
+    envs = BoxManVectorEnv(4, task=tasks, start_positions=PAPER_START, random_player=False,
                            max_steps=50, autoreset_mode=mode, sprites="original", end_on_pickup=False)
     assert envs.metadata["autoreset_mode"] == mode
     obs, info = envs.reset(seed=0)
     assert obs.shape == (4, 84, 84, 3) and obs.dtype == np.uint8 and envs.observation_space.contains(obs)
     assert (obs == envs.reset(seed=0)[0]).all() and (obs[0] == obs[1]).all()
 
-    player, objects = bx.start_positions(EXTENSION_START_POSITIONS)
+    player, objects = bx.start_positions(PAPER_START)
     actions = path_to(player, (1, 1)) + [4, 0]
     for t, action in enumerate(actions):
         obs, rewards, terminated, truncated, info = envs.step(np.full(4, action))
@@ -518,7 +533,7 @@ def test_kenney_sprites():
     import cv2
 
     draw, draw_collected = bx.kenney_drawing()
-    player, objects = bx.start_positions(EXTENSION_START_POSITIONS)
+    player, objects = bx.start_positions(PAPER_START)
     states = [bx.reset(jax.random.key(0), bx.ANY, objects=objects, player=player),
               bx.reset(jax.random.key(0), bx.ANY, objects=objects, player=objects[3])]  # on an object
     for state in states:
@@ -595,7 +610,7 @@ def test_fixed_positions():
     with pytest.raises(ValueError):
         BoxManEnv(player=(0, 3))
     with pytest.raises(ValueError):
-        BoxManEnv(objects=cells, start_positions=EXTENSION_START_POSITIONS)
+        BoxManEnv(objects=cells, start_positions=PAPER_START)
 
 
 # ---------------------------------------------------------------------------
@@ -614,7 +629,7 @@ def test_viz(tmp_path):
         assert viz.describe(mask)
 
     # Record a BoxMan-v1 episode with lax.scan: walk to the blue circle and pick it up, which ends it.
-    player, objects = bx.start_positions(EXTENSION_START_POSITIONS)
+    player, objects = bx.start_positions(PAPER_START)
     actions = jnp.array(path_to(player, (1, 8)) + [4])
     state = bx.reset(jax.random.key(0), bx.BLUE & ~bx.SQUARE, objects=objects, player=player)
     _, states = jax.lax.scan(lambda s, a: (bx.step(jax.random.key(0), s, a)[0],) * 2, state, actions)
@@ -653,3 +668,34 @@ def test_viz(tmp_path):
     viz.write_video(episode, tmp_path / "silent.mp4", audio=False)
     probe = subprocess.run([viz.ffmpeg(), "-i", str(tmp_path / "silent.mp4")], capture_output=True, text=True)
     assert "Audio:" not in probe.stderr
+
+
+# ---------------------------------------------------------------------------
+# Training (rl/dqn.py)
+# ---------------------------------------------------------------------------
+
+def test_dqn_smoke(tmp_path):
+    """A few hundred steps of DQN run end to end: training logs progress and learns, and the evaluation, the
+    recorded episode and the value map have the right shapes. (Tiny, as XLA's CPU convolutions are slow inside
+    the compiled loop; real runs belong on a GPU.)"""
+    import flax
+    from rl import dqn
+
+    cfg = dqn.Config(total_steps=480, num_envs=4, buffer_size=480, batch_size=8, learning_starts=96, log_every=240,
+                     target_update=96, eps_steps=240)
+    history = []
+    train_state, buffer_state = jax.jit(dqn.make_train(cfg, history.append))(jax.random.key(0))
+    assert [h["timesteps"] for h in history] == [240, 480]
+    assert history[-1]["loss"] > 0 and np.isfinite(history[-1]["loss"]) and history[-1]["epsilon"] == pytest.approx(cfg.eps_end)
+    assert int(train_state.timesteps) == 480 and int(train_state.step) == (480 - 96) // 4  # one update per 4 steps
+    params = train_state.params
+    assert all(np.isfinite(x).all() for x in jax.tree.leaves(params))
+    assert jax.tree.leaves(flax.serialization.from_bytes(params, flax.serialization.to_bytes(params)))
+
+    results = dqn.greedy_rollouts(cfg, params, jax.random.key(1), episodes=16, max_steps=10)
+    assert set(results) == {"mean_return", "success_rate", "mean_length", "ended"}
+    episode = dqn.record_episode(cfg, params, jax.random.key(2), max_steps=10)
+    assert episode.player.shape[1:] == (2,) and 2 <= len(episode.player) <= 11
+    assert (episode.objects[0] == dqn.TRAINING_OBJECTS).all()  # where the original training put them
+    values = dqn.cell_values(cfg, params, episode.objects[0])
+    assert values.shape == (10, 10) and np.isnan(values[bx.BOARD]).all() and np.isfinite(values[~bx.BOARD]).all()

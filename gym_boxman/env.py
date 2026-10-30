@@ -120,15 +120,26 @@ def step(key, state, action, slip_prob=0.0, end_on_pickup=True):
 
 
 def start_positions(positions):
-    """Fixed start positions as the reference applies them: (player, objects).
+    """Fixed start positions given by name, in any order: (player, objects in the order of OBJECTS).
 
-    The reference matches the sorted keys of `positions` to the sorted sprite names, not by name, so with the
-    keys used in the extension code ('crate_beige' and so on) things do not land where the names suggest.
+    `positions` maps 'player' and each object to its (row, column). Objects are named as in OBJECTS, or with
+    'crate' for 'square' as in the extension code (e.g. 'crate_blue'). (The reference instead matches its keys to
+    its sprites in sorted order, so with the extension's 'crate' names its objects do not land where the names
+    say; PAPER_OBJECTS records where they really were.)
     """
-    if len(positions) != 7:
-        raise ValueError('need exactly 7 start positions, one per sprite')
-    landed = dict(zip(sorted(OBJECTS + ['player']), [positions[key] for key in sorted(positions)]))
-    return np.array(landed['player']), np.array([landed[name] for name in OBJECTS])
+    named = {key.replace('crate_', 'square_'): tuple(cell) for key, cell in positions.items()}
+    expected = set(OBJECTS) | {'player'}
+    if len(named) != len(positions) or set(named) != expected:
+        raise ValueError(f'start positions must name the player and each object once: {sorted(expected)} '
+                         f"(or 'crate' for 'square'), not {sorted(positions)}")
+    return np.array(named['player']), np.array([named[name] for name in OBJECTS])
+
+
+# Where the objects were in the papers' experiments. The extension code fixes them with 'crate' names, which the
+# reference's sorted matching places differently from what the names say (its 'player' entry lands on the purple
+# square, for example); these are the cells the objects really had. The player started at random.
+PAPER_OBJECTS = {'square_purple': (6, 3), 'circle_purple': (7, 7), 'square_beige': (1, 1), 'circle_beige': (1, 7),
+                 'square_blue': (8, 1), 'circle_blue': (1, 8)}
 
 
 # ---------------------------------------------------------------------------

@@ -17,7 +17,7 @@ ACTION_SPACE = Discrete(5)
 
 def _fixed_start(objects, player, start_positions, random_player):
     """(objects, player) to pass to `reset` (None where they are random), from either `objects` and `player`
-    given by name, or start positions given as in the reference (with its sorted-key quirk)."""
+    given by name, or start positions given as one dict (see `env.start_positions`)."""
     if start_positions is not None:
         if objects is not None or player is not None:
             raise ValueError('give either objects and player, or start_positions, not both')
@@ -57,8 +57,9 @@ class BoxManEnv(gymnasium.Env):
             column), or a (6, 2) array in that order. By default they go on distinct random free cells.
         player: optional fixed start cell for the player, (row, column). By default it goes on a random free
             cell, chosen independently of the objects, so it can start on one.
-        start_positions: optional fixed start positions, a dict as in the reference code (matched to sprites
-            by sorted key, not by name; see `env.start_positions`). Use instead of `objects` and `player`.
+        start_positions: optional fixed start positions, a dict from 'player' and each object to its cell, in
+            any order ('crate' may stand for 'square'; see `env.start_positions`). Use instead of `objects` and
+            `player`.
         random_player: with `start_positions`, still place the player at random (the reference's default,
             `changePlayerPos=True`).
         sprites: 'kenney' (the default: the board drawn with the Kenney sprites the visualiser uses) or

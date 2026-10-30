@@ -293,10 +293,17 @@ ON_OBJECT_OPACITY = 0.5  # of the final alien in a trajectory still when it stan
 def trajectory(episode, path=None, decorations=True, sky=True, task=False, label=None, ghosts=1, zoom=2):
     """A still of a whole episode: a faded copy of the alien on each cell it visited (more solid as it goes, and
     solid at the end, jumping for joy or hurt if it picked something up, and then a little see-through so that
-    the object shows), over a line along its path with arrows showing the direction. No inventory.
+    the object shows), over a line along its path with arrows showing the direction. No inventory. The
+    arguments are as for `trajectories`, with one episode."""
+    return trajectories([episode], path, decorations, sky, task, label, ghosts, zoom)
+
+
+def trajectories(episodes, path=None, decorations=True, sky=True, task=False, label=None, ghosts=1, zoom=2):
+    """A still of several episodes on one board (all with the same objects, e.g. from different starts), each
+    drawn as `trajectory` draws one, its path in its own colour (white for a single episode).
 
     Args:
-        episode: a recorded episode (see `env.load_episode`).
+        episodes: recorded episodes (see `env.load_episode`) with their objects in the same places.
         path: where to save the image (any format Pillow writes, e.g. .png), or None not to save it.
         decorations: draw the clouds and the small floating islands.
         sky: draw the sky; without it the background is transparent and the image is cropped to its contents.
@@ -307,6 +314,37 @@ def trajectory(episode, path=None, decorations=True, sky=True, task=False, label
         zoom: size relative to the video's frames (2 gives 1920x1440).
     Returns the image (RGBA).
     """
+    objects = episodes[0].objects[0]
+    if any((episode.objects[0] != objects).any() for episode in episodes):
+        raise ValueError('the episodes must have their objects in the same places to share a board')
+    size = (SIZE[0] * zoom, SIZE[1] * zoom)
+    canvas = scenery(decorations, sky).resize(size, Image.LANCZOS)
+    items = standing(objects)
+    for i, episode in enumerate(episodes):
+        colour = PATH_COLOUR if len(episodes) == 1 else PATH_COLOURS[i % len(PATH_COLOURS)]
+        offset = (i - (len(episodes) - 1) / 2) * PATH_SPREAD  # side by side where paths share cells
+        cells = ghost_items(episode, items, ghosts)
+        canvas.alpha_composite(path_layer(cells, zoom, colour, offset))
+    layer = Image.new('RGBA', SIZE)
+    for _, _, item, position, alpha in sorted(items, key=lambda item: item[:2]):
+        paste(layer, item, position, alpha)
+    canvas.alpha_composite(layer.resize(size, Image.LANCZOS))
+    if task:
+        banner = Image.new('RGBA', SIZE)
+        draw_task(banner, label or describe(episodes[0].task[0]))
+        canvas.alpha_composite(banner.resize(size, Image.LANCZOS))
+    if not sky:
+        box, pad = canvas.getbbox(), 20 * zoom
+        canvas = canvas.crop((max(box[0] - pad, 0), max(box[1] - pad, 0), min(box[2] + pad, size[0]),
+                              min(box[3] + pad, size[1])))
+    if path is not None:
+        canvas.save(path)
+    return canvas
+
+
+def ghost_items(episode, items, ghosts):
+    """Add to `items` (as from `standing`) the copies of the alien along `episode`, one every `ghosts` cells
+    visited (the first and last always; 0 for only the last). Returns the cells visited, in order."""
     # The cells visited, in order, without repeats from staying or bumping into walls.
     visits = [0] + [t for t in range(1, len(episode.player))
                     if tuple(episode.player[t]) != tuple(episode.player[t - 1])]
@@ -315,7 +353,6 @@ def trajectory(episode, path=None, decorations=True, sky=True, task=False, label
     if not ghosts:
         shown = {len(visits) - 1}
     collected = int(episode.collected[-1])
-    items = standing(episode.objects[0])
     for n, t in enumerate(visits):
         if n not in shown:
             continue
@@ -334,43 +371,28 @@ def trajectory(episode, path=None, decorations=True, sky=True, task=False, label
         x, y = screen(cells[n])
         items += [(depth, 2, shadow(34 * SCALE), (x, y), alpha),
                   (depth, 4, sprite(pose, PLAYER_SCALE, 'bottom', facing == 'left', yellow=True), (x, y + 4), alpha)]
-
-    size = (SIZE[0] * zoom, SIZE[1] * zoom)
-    canvas = scenery(decorations, sky).resize(size, Image.LANCZOS)
-    canvas.alpha_composite(path_layer(cells, zoom))
-    layer = Image.new('RGBA', SIZE)
-    for _, _, item, position, alpha in sorted(items, key=lambda item: item[:2]):
-        paste(layer, item, position, alpha)
-    canvas.alpha_composite(layer.resize(size, Image.LANCZOS))
-    if task:
-        banner = Image.new('RGBA', SIZE)
-        draw_task(banner, label or describe(episode.task[0]))
-        canvas.alpha_composite(banner.resize(size, Image.LANCZOS))
-    if not sky:
-        box, pad = canvas.getbbox(), 20 * zoom
-        canvas = canvas.crop((max(box[0] - pad, 0), max(box[1] - pad, 0), min(box[2] + pad, size[0]),
-                              min(box[3] + pad, size[1])))
-    if path is not None:
-        canvas.save(path)
-    return canvas
+    return cells
 
 
 PATH_COLOUR, PATH_OUTLINE = (255, 255, 255), (40, 90, 30)
+PATH_COLOURS = [(255, 255, 255), (255, 214, 40), (255, 120, 190), (110, 220, 255), (255, 150, 60), (190, 150, 255)]
+PATH_SPREAD = 6  # pixels between the paths of different episodes, so that they show where they share cells
 
 
-def path_layer(cells, zoom):
-    """The line along `cells` (the cells visited, in order), on the ground, with a ring at the start and an arrow
-    halfway along each move, on a transparent layer the size of the frame enlarged by `zoom`."""
+def path_layer(cells, zoom, colour=PATH_COLOUR, offset=0.0):
+    """The line along `cells` (the cells visited, in order), on the ground, in `colour` and shifted `offset`
+    pixels sideways, with a ring at the start and an arrow halfway along each move, on a transparent layer the
+    size of the frame enlarged by `zoom`."""
     k = 3 * zoom  # drawn larger and shrunk, to smooth it
     layer = Image.new('RGBA', (SIZE[0] * k, SIZE[1] * k))
     draw = ImageDraw.Draw(layer)
-    points = [(x * k, y * k) for x, y in map(screen, cells)]
+    points = [((x + offset) * k, y * k) for x, y in map(screen, cells)]
     if len(points) > 1:
-        for colour, width in [(PATH_OUTLINE + (150,), 9), (PATH_COLOUR + (230,), 5)]:
-            draw.line(points, fill=colour, width=round(width * k), joint='curve')
+        for colour_, width in [(PATH_OUTLINE + (150,), 9), (colour + (230,), 5)]:
+            draw.line(points, fill=colour_, width=round(width * k), joint='curve')
             for x, y in points[:1] + points[-1:]:  # round ends
                 r = width * k / 2
-                draw.ellipse((x - r, y - r, x + r, y + r), fill=colour)
+                draw.ellipse((x - r, y - r, x + r, y + r), fill=colour_)
         for (x0, y0), (x1, y1) in zip(points, points[1:]):
             mx, my = (x0 + x1) / 2, (y0 + y1) / 2
             length = math.hypot(x1 - x0, y1 - y0)
@@ -379,7 +401,7 @@ def path_layer(cells, zoom):
                           (mx - ux * a + uy * a, my - uy * a - ux * a)], fill=PATH_OUTLINE + (220,))
     x, y = points[0]
     r = 11 * k
-    draw.ellipse((x - r, y - r * HALF_H / HALF_W, x + r, y + r * HALF_H / HALF_W), outline=PATH_COLOUR + (230,),
+    draw.ellipse((x - r, y - r * HALF_H / HALF_W, x + r, y + r * HALF_H / HALF_W), outline=colour + (230,),
                  width=round(3 * k))
     return layer.resize((SIZE[0] * zoom, SIZE[1] * zoom), Image.LANCZOS)
 
@@ -682,17 +704,92 @@ def write_video(episode, path, label=None, fps=FPS, frames_per_step=FRAMES_PER_S
         frames_per_step: frames per move (a pick-up always takes PICKUP_FRAMES).
         audio: add the footsteps, pops and jingles.
     """
+    encode(frames(episode, label, frames_per_step), path, fps,
+           sound_events(episode, frames_per_step) if audio else None)
+
+
+def write_video_together(episodes, path, label=None, fps=FPS, frames_per_step=FRAMES_PER_STEP):
+    """Write a silent video of several episodes played at once on one board (all with the same objects, e.g. from
+    different starts): every alien, a little see-through, goes through its own episode at its own pace, picking
+    up with a glow and a jump for joy or a hurt look while the others carry on. The objects stay on the board, as
+    several aliens may pick up the same one, and there is no inventory. The arguments are as for `write_video`,
+    with a list of episodes."""
+    encode(frames_together(episodes, label, frames_per_step), path, fps)
+
+
+def encode(images, path, fps, sounds=None):
+    """Write `images` (PIL) as an MP4 at `path` with `fps` frames per second, with `sounds` ((events, length in
+    frames) as from `sound_events`) mixed in if given."""
     import imageio.v2 as imageio
     with tempfile.TemporaryDirectory() as tmp:
-        silent = Path(tmp) / 'silent.mp4' if audio else path
+        silent = Path(tmp) / 'silent.mp4' if sounds else path
         with imageio.get_writer(silent, fps=fps, codec='libx264', quality=8, macro_block_size=16) as writer:
-            for frame in frames(episode, label, frames_per_step):
-                writer.append_data(np.asarray(frame))
-        if audio:
+            for image in images:
+                writer.append_data(np.asarray(image))
+        if sounds:
             soundtrack = Path(tmp) / 'sound.wav'
-            write_soundtrack(episode, soundtrack, fps, frames_per_step)
+            mix(*sounds, soundtrack, fps)
             subprocess.run([ffmpeg(), '-y', '-v', 'error', '-i', str(silent), '-i', str(soundtrack), '-c:v', 'copy',
                             '-c:a', 'aac', '-b:a', '128k', '-shortest', str(path)], check=True)
+
+
+TOGETHER_OPACITY = 0.75  # of the aliens in a video of several episodes at once
+
+
+def schedule(episode, frames_per_step=FRAMES_PER_STEP):
+    """The steps of `episode` in its video: [(t, frames)] for each transition into state t."""
+    lengths = {'move': frames_per_step, 'pickup': PICKUP_FRAMES, 'end': 0}
+    return [(t, lengths[kind(episode, t)]) for t in range(1, len(episode.player))]
+
+
+def moment(episode, f, frames_per_step=FRAMES_PER_STEP):
+    """Where `episode` is `f` frames into its own video (before START_HOLD): (t, k, transition) as `character`
+    takes them; f < 0 is before it starts, and past its end it stays settled."""
+    if f < 0:
+        return 0, None, 'start'
+    for t, n in schedule(episode, frames_per_step):
+        if f < n:
+            return t, f, kind(episode, t)
+        f -= n
+    return len(episode.player) - 1, None, 'settled'
+
+
+def draw_together(episodes, f, label=None, frames_per_step=FRAMES_PER_STEP):
+    """A frame of `write_video_together`: each episode `f` frames into its own video (see `moment`). The other
+    arguments are as for `draw`."""
+    canvas = scenery().copy()
+    items = standing(episodes[0].objects[0])
+    for episode in episodes:
+        t, k, transition = moment(episode, f, frames_per_step)
+        player, cell, depth, hop = character(episode, t, k, transition, frames_per_step)
+        x, y = screen(cell)
+        if transition == 'pickup':
+            where, colour = screen(episode.player[t]), COLOURS[bx.OBJECTS[episode.collected[t]].split('_')[1]]
+            if 0 < progress(k, GLOW) < 1:
+                items.append((sum(episode.player[t]), 1, glow(colour, progress(k, GLOW)), where, 1.0))
+            if 0 < progress(k, RIPPLE) < 1:
+                items.append((sum(episode.player[t]), 1, ripple(colour, progress(k, RIPPLE)), where, 1.0))
+        items.append((depth + 0.5, 2, shadow(max(14.0, 34 - hop) * SCALE), (x, y), TOGETHER_OPACITY))
+        items.append((depth + 0.5, 4, player, (x, y + 4 - hop), TOGETHER_OPACITY))
+    for _, _, item, position, alpha in sorted(items, key=lambda item: item[:2]):
+        paste(canvas, item, position, alpha)
+    draw_task(canvas, label or describe(episodes[0].task[0]))
+    return canvas
+
+
+def frames_together(episodes, label=None, frames_per_step=FRAMES_PER_STEP):
+    """All the frames of `write_video_together`, as PIL images."""
+    objects = episodes[0].objects[0]
+    if any((episode.objects[0] != objects).any() for episode in episodes):
+        raise ValueError('the episodes must have their objects in the same places to share a board')
+    for _ in range(START_HOLD):
+        yield draw_together(episodes, -1, label)
+    length = max(sum(n for _, n in schedule(episode, frames_per_step)) for episode in episodes)
+    for f in range(length):
+        yield draw_together(episodes, f, label, frames_per_step)
+    last = draw_together(episodes, length, label, frames_per_step)
+    for _ in range(END_HOLD):
+        yield last
 
 
 def ffmpeg():
@@ -731,17 +828,22 @@ def sound_events(episode, frames_per_step=FRAMES_PER_STEP):
 def write_soundtrack(episode, path, fps=FPS, frames_per_step=FRAMES_PER_STEP):
     """Mix the sounds of `episode` into a 16-bit mono WAV file at `path`, as long as its video at `fps` frames
     per second with `frames_per_step` frames per move."""
-    events, length = sound_events(episode, frames_per_step)
-    mix = np.zeros(round(length / fps * SAMPLE_RATE), np.float32)
+    mix(*sound_events(episode, frames_per_step), path, fps)
+
+
+def mix(events, length, path, fps=FPS):
+    """Mix `events` ((frame, sound file, volume), as from `sound_events`) into a 16-bit mono WAV file at `path`,
+    `length` frames long at `fps` frames per second."""
+    track = np.zeros(round(length / fps * SAMPLE_RATE), np.float32)
     for frame, path_, volume in events:
         start = round(frame / fps * SAMPLE_RATE)
-        samples = sound(path_)[:max(0, len(mix) - start)]
-        mix[start:start + len(samples)] += volume * samples
+        samples = sound(path_)[:max(0, len(track) - start)]
+        track[start:start + len(samples)] += volume * samples
     with wave.open(str(path), 'wb') as out:
         out.setnchannels(1)
         out.setsampwidth(2)
         out.setframerate(SAMPLE_RATE)
-        out.writeframes((np.clip(mix, -1, 1) * 32767).astype(np.int16).tobytes())
+        out.writeframes((np.clip(track, -1, 1) * 32767).astype(np.int16).tobytes())
 
 
 def write_frame(episode, step, path, label=None):
