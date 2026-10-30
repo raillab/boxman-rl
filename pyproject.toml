@@ -11,6 +11,8 @@ dependencies = [
 
 [project.optional-dependencies]
 viz = ["pillow", "imageio[ffmpeg]"]
+# JAX on an NVIDIA GPU (Linux): CUDA comes in the wheels, so only the NVIDIA driver is needed
+cuda = ["jax[cuda12]"]
 
 [dependency-groups]
 dev = [
