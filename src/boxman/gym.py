@@ -9,32 +9,12 @@ from gymnasium.spaces import Box, Discrete
 from gymnasium.vector import AutoresetMode
 from gymnasium.vector.utils import batch_space
 
-from gym_boxman import env as bx
-
-OBSERVATION_SPACE = Box(0, 255, bx.OBS_SHAPE, np.uint8)
-ACTION_SPACE = Discrete(5)
+from boxman import env as bx
 
 
-def _fixed_start(objects, player, start_positions, random_player):
-    """(objects, player) to pass to `reset` (None where they are random), from either `objects` and `player`
-    given by name, or start positions given as one dict (see `env.start_positions`)."""
-    if start_positions is not None:
-        if objects is not None or player is not None:
-            raise ValueError('give either objects and player, or start_positions, not both')
-        player, objects = bx.start_positions(start_positions)
-        return objects, None if random_player else player
-    if isinstance(objects, dict):
-        if sorted(objects) != sorted(bx.OBJECTS):
-            raise ValueError(f'objects must give a cell for each of {bx.OBJECTS}')
-        objects = [objects[name] for name in bx.OBJECTS]
-    cells = ([] if objects is None else [tuple(cell) for cell in np.asarray(objects).reshape(6, 2)]) + \
-            ([] if player is None else [tuple(np.asarray(player).reshape(2))])
-    if any(bx.BOARD[cell] for cell in cells):
-        raise ValueError('objects and the player must start on free cells, not walls')
-    if objects is not None and len(set(cells[:6])) < 6:
-        raise ValueError('objects must start on distinct cells')
-    return (None if objects is None else np.asarray(objects).reshape(6, 2),
-            None if player is None else np.asarray(player).reshape(2))
+def spaces():
+    """New (observation, action) spaces: each environment has its own, as a space holds its random state."""
+    return Box(0, 255, bx.OBS_SHAPE, np.uint8), Discrete(len(bx.MOVES))
 
 
 @partial(jax.jit, static_argnames=('sprites', 'end_on_pickup'))
@@ -51,7 +31,8 @@ class BoxManEnv(gymnasium.Env):
 
     Args:
         task: boolean mask over `env.OBJECTS` (e.g. `env.BLUE & ~env.SQUARE`).
-        slip_prob: probability that a move is replaced by one of the other three directions.
+        slip_prob: probability that a move (actions 0-3) is replaced by one of the other three directions, chosen
+            uniformly; stay (4) never slips. 0 by default. This is `SlipAction` from the extension code.
         max_steps: optional time limit; episodes past it are truncated. There is none in training.
         objects: optional fixed start cells for the objects, as a dict from each name in `env.OBJECTS` to (row,
             column), or a (6, 2) array in that order. By default they go on distinct random free cells.
@@ -79,9 +60,8 @@ class BoxManEnv(gymnasium.Env):
         self.slip_prob = float(slip_prob)
         self.max_steps = max_steps
         self.render_mode = render_mode
-        self.observation_space = OBSERVATION_SPACE
-        self.action_space = ACTION_SPACE
-        objects, player = _fixed_start(objects, player, start_positions, random_player)
+        self.observation_space, self.action_space = spaces()
+        objects, player = bx.fixed_start(objects, player, start_positions, random_player)
         self._reset = jax.jit(partial(bx.reset, objects=objects, player=player))
         self.state = None
         self._observation = None
@@ -103,7 +83,7 @@ class BoxManEnv(gymnasium.Env):
         terminated = bool(terminated)
         truncated = self.max_steps is not None and self._steps >= self.max_steps and not terminated
         self._observation = np.asarray(observation)
-        return self._observation, float(reward), terminated, truncated, {}
+        return self._observation, float(reward), terminated, truncated, {'collected': int(self.state.collected)}
 
     def render(self):
         if self.render_mode == 'rgb_array':
@@ -129,16 +109,19 @@ class BoxManVectorEnv(gymnasium.vector.VectorEnv):
             raise ValueError('autoreset_mode must be NEXT_STEP or SAME_STEP')
         self.metadata = {'autoreset_mode': autoreset_mode}
         self.num_envs = num_envs
-        self.tasks = np.broadcast_to(np.asarray(task, bool), (num_envs, 6))
+        task = np.asarray(task, bool)
+        if task.shape not in [(len(bx.OBJECTS),), (num_envs, len(bx.OBJECTS))]:
+            raise ValueError(f'task must be one mask over the {len(bx.OBJECTS)} objects, or one per environment, not an '
+                             f'array of shape {task.shape}')
+        self.tasks = np.broadcast_to(task, (num_envs, len(bx.OBJECTS)))
         self.slip_prob = float(slip_prob)
         self.max_steps = max_steps
         self.end_on_pickup = end_on_pickup = bool(end_on_pickup)
-        self.single_observation_space = OBSERVATION_SPACE
-        self.single_action_space = ACTION_SPACE
-        self.observation_space = batch_space(OBSERVATION_SPACE, num_envs)
-        self.action_space = batch_space(ACTION_SPACE, num_envs)
+        self.single_observation_space, self.single_action_space = spaces()
+        self.observation_space = batch_space(self.single_observation_space, num_envs)
+        self.action_space = batch_space(self.single_action_space, num_envs)
 
-        objects, player = _fixed_start(objects, player, start_positions, random_player)
+        objects, player = bx.fixed_start(objects, player, start_positions, random_player)
         reset_one = partial(bx.reset, objects=objects, player=player)
         same_step = autoreset_mode == AutoresetMode.SAME_STEP
         limit = jnp.iinfo(jnp.int32).max if max_steps is None else max_steps
@@ -163,13 +146,15 @@ class BoxManVectorEnv(gymnasium.vector.VectorEnv):
                 final_observations = observe(stepped)
                 states = where(done, fresh, stepped)
                 steps = jnp.where(done, 0, steps)
-                return states, observe(states), rewards, terminated, truncated, steps, final_observations
+                return (states, observe(states), rewards, terminated, truncated, steps, final_observations,
+                        stepped.collected)
             states = where(needs_reset, fresh, stepped)
             rewards = jnp.where(needs_reset, 0.0, rewards)
             terminated = terminated & ~needs_reset
             truncated = truncated & ~needs_reset
             steps = jnp.where(needs_reset, 0, steps)
-            return states, observe(states), rewards, terminated, truncated, steps, None
+            collected = jnp.where(needs_reset, -1, stepped.collected)
+            return states, observe(states), rewards, terminated, truncated, steps, None, collected
 
         self._reset_all = jax.jit(reset_all)
         self._step_all = jax.jit(step_all)
@@ -186,14 +171,14 @@ class BoxManVectorEnv(gymnasium.vector.VectorEnv):
 
     def step(self, actions):
         self._key, key = jax.random.split(self._key)
-        (self.states, observations, rewards, terminated, truncated, self._steps, final_observations) = \
+        (self.states, observations, rewards, terminated, truncated, self._steps, final_observations, collected) = \
             self._step_all(key, self.states, self._steps, self._needs_reset, jnp.asarray(actions, jnp.int32),
                            self.tasks, self.slip_prob)
         self._needs_reset = terminated | truncated
         terminated, truncated = np.asarray(terminated), np.asarray(truncated)
-        info = {}
+        info = {'collected': np.asarray(collected), '_collected': np.ones(self.num_envs, bool)}
         if final_observations is not None:
             done = terminated | truncated
-            info = {'final_obs': np.asarray(final_observations), '_final_obs': done}
+            info.update(final_obs=np.asarray(final_observations), _final_obs=done)
         return np.asarray(observations), np.asarray(rewards), terminated, truncated, info
 

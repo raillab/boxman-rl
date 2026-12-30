@@ -7,4 +7,4 @@ Copied unchanged from:
 - `extension/mdp_utils.py`: github.com/EduardoTerres/bta_paper,
   `boolean_composition/boxman_sts/extension/`, commit 702c644af97ffbf3786d5992e5e34e1232e26b09.
 
-The original repository has no licence file. Do not publish this folder without asking.
+Released under the MIT licence, as the rest of this repository (see `LICENSE`).

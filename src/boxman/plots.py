@@ -1,8 +1,8 @@
 """Figures of results over the isometric board: value functions as smooth surfaces floating above the island.
 
-    python -m gym_boxman.plots out.png --task "blue | purple"                    # one mock value function
-    python -m gym_boxman.plots out.png --task blue --task purple --task "blue | purple"   # a stack, bottom up
-    python -m gym_boxman.plots out.mp4 --task blue --task purple --animate      # morphing from one to the next
+    python -m boxman.plots out.png --task "blue | purple"                    # one mock value function
+    python -m boxman.plots out.png --task blue --task purple --task "blue | purple"   # a stack, bottom up
+    python -m boxman.plots out.mp4 --task blue --task purple --animate      # morphing from one to the next
 
 A value function is one value per cell (put the agent there, take V = max_a Q); walls are ignored. A surface
 interpolates between cell centres with a cubic spline, with holes over the inner walls. Needs the `plots` extra.
@@ -13,7 +13,7 @@ from collections import deque
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
-from gym_boxman import env as bx, viz
+from boxman import env as bx, viz
 
 BASE = 1.6 * viz.HALF_H        # height of the lowest value above the island (clear of the inner walls)
 HEIGHT = 5.5 * viz.HALF_H      # from the lowest value to the highest, for a single surface

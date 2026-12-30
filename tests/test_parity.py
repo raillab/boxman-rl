@@ -1,3 +1,5 @@
+import dataclasses
+import json
 import random
 import time
 from collections import deque
@@ -9,7 +11,7 @@ import numpy as np
 import pytest
 from scipy.stats import chi2_contingency
 
-from gym_boxman import env as bx
+from boxman import env as bx
 
 ref = bx.import_reference()
 CollectEnv, SlipAction = ref.CollectEnv, ref.SlipAction
@@ -53,13 +55,6 @@ def ref_observation(env):
     """The 400x400 frame the reference draws."""
     env = env.unwrapped
     return env._draw_screen(env._surface)
-
-
-def ref_collected_frame(env):
-    """The reference's "collected" frame without the player drawn over the object, as the JAX version shows it."""
-    env = env.unwrapped
-    env.render_group.remove(env.player)
-    return ref_observation(env)
 
 
 def ref_env_with_task():
@@ -243,8 +238,6 @@ def run_both(env, task, mask, seed, actions):
     key = jax.random.key(seed)
     for t, action in enumerate(actions):
         raw, reward, done, _ = env.step(int(action))
-        if env.goal is not None:
-            raw = ref_collected_frame(env)
         state, jax_reward, terminated = step(jax.random.fold_in(key, t), state, action)
         check_same(env, state, raw, reward, done, jax_reward, terminated)
         if done:
@@ -456,7 +449,7 @@ def test_steps_per_second():
 from gymnasium.utils.env_checker import check_env  # noqa: E402
 from gymnasium.vector import AutoresetMode  # noqa: E402
 
-from gym_boxman.gym import BoxManEnv, BoxManVectorEnv  # noqa: E402
+from boxman.gym import BoxManEnv, BoxManVectorEnv  # noqa: E402
 
 
 def test_gym_check_env():
@@ -618,7 +611,7 @@ def test_fixed_positions():
 # ---------------------------------------------------------------------------
 
 def test_viz(tmp_path):
-    from gym_boxman import viz
+    from boxman import viz
 
     assert viz.describe(bx.BLUE & ~bx.SQUARE) == "blue AND circle"
     assert viz.describe(bx.PURPLE | bx.BLUE) == "NOT beige"
@@ -671,31 +664,217 @@ def test_viz(tmp_path):
 
 
 # ---------------------------------------------------------------------------
-# Training (rl/dqn.py)
+# The multi-object game (boxman/multi.py)
 # ---------------------------------------------------------------------------
 
+def test_multi_task_is_the_original():
+    """With `multi.task(mask)` the multi-object game is BoxMan-v1: the same positions, rewards, episode ends and
+    observations from the same keys and actions."""
+    from boxman import multi
+
+    multi_step, original_step = jax.jit(multi.step), jax.jit(bx.step)
+    rng = np.random.default_rng(0)
+    for episode in range(6):
+        mask = rng.integers(0, 2, 6).astype(bool)
+        key = jax.random.key(episode)
+        s, b = multi.reset(key, multi.task(mask)), bx.reset(key, mask)
+        for t in range(300):
+            action = int(rng.choice(5, p=[0.15, 0.15, 0.15, 0.15, 0.4]))
+            key = jax.random.key(1000 * episode + t)
+            s, reward, terminated = multi_step(key, s, action, 0.1, True)
+            b, expected_reward, expected_terminated = original_step(key, b, action, 0.1)
+            assert (s.player == b.player).all() and int(s.collected) == int(b.collected)
+            assert float(reward) == float(expected_reward) and bool(terminated) == bool(expected_terminated)
+            assert (multi.observe(s) == bx.observe(b)).all()
+            if terminated:
+                break
+        assert terminated, "every episode should reach a pick-up"
+
+
+def test_multi_rules():
+    """A blue object, then a square, never purple: each pick-up shows the collected frame and the next step clears
+    it; the object leaves the board, or respawns on a free cell; success ends the episode with RMAX."""
+    from boxman import multi
+
+    spec = multi.sequence(bx.BLUE, bx.SQUARE, avoid=bx.PURPLE)
+    assert spec.delta.tolist() == [[3, 3, 0, 0, 1, 1], [3, 3, 2, 1, 2, 1], [2] * 6, [3] * 6]
+    step_ = jax.jit(multi.step)
+    for respawn in (False, True):
+        s = multi.reset(jax.random.key(0), spec, objects=PAPER_ARRAY, player=(8, 2))
+        assert s.task.tolist() == list(bx.BLUE)
+        s, reward, terminated = step_(jax.random.key(1), s, 3, 0.0, respawn)  # onto the blue square at (8, 1)
+        s, reward, terminated = step_(jax.random.key(2), s, 4, 0.0, respawn)  # pick it up
+        assert int(s.collected) == int(s.held) == 4 and int(s.q) == 1 and not terminated
+        assert float(reward) == pytest.approx(bx.RMIN) and s.task.tolist() == list(bx.SQUARE & ~bx.PURPLE)
+        assert (multi.observe(s) == bx.observe(dataclasses.replace(bx.reset(jax.random.key(0), bx.ANY), collected=jnp.int32(4)))).all()
+        if respawn:  # on a free cell that no other object and not the player is on
+            cell = tuple(s.objects[4].tolist())
+            assert s.present.all() and not bx.BOARD[cell] and cell != (8, 1)
+            assert cell not in {tuple(c) for c in np.delete(PAPER_ARRAY, 4, axis=0).tolist()}
+        else:
+            assert s.present.tolist() == [True] * 4 + [False, True]
+        s, _, terminated = step_(jax.random.key(3), s, 0, 0.0, respawn)  # clears the frame; the move is ignored
+        assert int(s.collected) == -1 and int(s.held) == 4 and s.player.tolist() == [8, 1] and not terminated
+        s, _, _ = step_(jax.random.key(4), s, 4, 0.0, respawn)  # nothing left to pick up here (or respawned away)
+        assert int(s.collected) == -1 and int(s.q) == 1
+        for t in range(7):  # north to the beige square at (1, 1)
+            s, _, _ = step_(jax.random.key(5 + t), s, 0, 0.0, respawn)
+        s, reward, terminated = step_(jax.random.key(20), s, 4, 0.0, respawn)
+        assert terminated and float(reward) == pytest.approx(bx.RMAX) and int(s.held) == 2
+        assert not s.present[2]  # no respawn on the step that ends the episode
+
+    # A purple object fails at once.
+    s = multi.reset(jax.random.key(0), spec, objects=PAPER_ARRAY, player=(6, 3))
+    s, reward, terminated = step_(jax.random.key(1), s, 4, 0.0, False)
+    assert terminated and float(reward) == pytest.approx(bx.RMIN) and bool(s.rejecting[s.q])
+
+
+def test_multi_specs():
+    """`all_of` in any order (one object may satisfy several masks), `avoid`, and specifications of different sizes
+    padded and vmapped together in the gymnax version."""
+    from boxman import gymnax_env, multi
+
+    def run(spec, objects):
+        q = 0
+        for o in objects:
+            q = int(spec.delta[q, o])
+        return bool(spec.accepting[q]), bool(spec.rejecting[q])
+
+    both = multi.all_of(bx.BLUE, bx.SQUARE, avoid=bx.BEIGE & bx.CIRCLE)
+    blue_circle, purple_square, blue_square, beige_square, beige_circle = 5, 0, 4, 2, 3
+    assert run(both, [blue_circle, purple_square]) == (True, False)
+    assert run(both, [purple_square, blue_circle]) == (True, False)
+    assert run(both, [blue_square]) == (True, False)  # satisfies both at once
+    assert run(both, [beige_square]) == (False, False)  # a square, but not yet blue
+    assert run(both, [beige_square, beige_circle]) == (False, True)
+    assert run(multi.task(bx.BLUE), [purple_square]) == (False, True)
+
+    specs = [multi.task(bx.BLUE), multi.sequence(bx.PURPLE, bx.BLUE, bx.CIRCLE)]
+    size = max(spec.delta.shape[0] for spec in specs)
+    stacked = jax.tree.map(lambda *x: jnp.stack(x), *[multi.pad(spec, size) for spec in specs])
+    assert run(jax.tree.map(lambda x: x[0], stacked), [blue_square]) == (True, False)
+    env, params = multi.make("BoxMan-v1", objects=bx.PAPER_OBJECTS, player=(8, 2))
+    batch = jax.vmap(lambda spec: dataclasses.replace(params, spec=spec))(stacked)
+    obs, states = jax.vmap(env.reset)(jax.random.split(jax.random.key(0), 2), batch)
+    for t, action in enumerate([3, 4]):  # pick up the blue square: right for the first, wrong for the second
+        obs, states, rewards, terminated, info = jax.vmap(env.step, in_axes=(0, 0, None, 0))(
+            jax.random.split(jax.random.key(t + 1), 2), states, action, batch)
+    assert terminated.tolist() == [True, False] and rewards.tolist() == pytest.approx([bx.RMAX, bx.RMIN])
+    assert obs.shape == (2, *bx.OBS_SHAPE) and int(states.boxman.held[1]) == 4
+    assert isinstance(env, gymnax_env.BoxMan)
+
+
+def test_multi_viz(tmp_path):
+    """The visualiser plays a multi-object episode: the collected frame clearing takes no time, a pick-up that
+    neither makes progress nor fails gets no tick, cross or jingle, and the inventory holds the last object."""
+    from boxman import multi, viz
+
+    # From (1, 6): the beige circle at (1, 7) (no progress), the blue circle at (1, 8), then west along the top
+    # row to the beige square at (1, 1). Each pick-up's next step only clears the collected frame.
+    spec = multi.sequence(bx.BLUE, bx.SQUARE)
+    s = multi.reset(jax.random.key(0), spec, objects=PAPER_ARRAY, player=(1, 6))
+    states = [s]
+    for t, action in enumerate([1, 4, 0, 1, 4, 0] + [3] * 7 + [4]):
+        s, _, _ = multi.step(jax.random.key(t), s, action, 0.0, True)
+        states.append(s)
+    episode = jax.tree.map(lambda *x: np.stack(x), *states)
+    bx.save_episode(tmp_path / "multi.npz", episode)
+    episode = bx.load_episode(tmp_path / "multi.npz")
+    assert viz.is_multi(episode)
+    pickups = [t for t in range(1, len(episode.player)) if viz.kind(episode, t) == "pickup"]
+    assert [int(episode.collected[t]) for t in pickups] == [3, 5, 2]
+    assert [viz.kind(episode, t + 1) for t in pickups[:2]] == ["end", "end"]
+    assert [viz.verdict(episode, t) for t in pickups] == [0, 1, 1]
+    assert [viz.held(episode, t) for t in (0, pickups[0], pickups[1] + 1, pickups[2])] == [-1, 3, 5, 2]
+    assert viz.task_label(episode, 0) == "blue" and viz.task_label(episode, pickups[2]) == "square"
+    assert not viz.presence(episode, pickups[2])[2] and viz.presence(episode, pickups[1])[5]  # respawned
+
+    # Jingles only for the two pick-ups with a verdict; the frame clearing takes no time in the video.
+    events, length = viz.sound_events(episode)
+    assert [path for _, path, _ in events if path in (viz.GOOD_SOUND, viz.BAD_SOUND)] == [viz.GOOD_SOUND] * 2
+    moves = int(np.any(episode.player[1:] != episode.player[:-1], axis=1).sum())
+    assert length == viz.START_HOLD + viz.FRAMES_PER_STEP * (len(episode.player) - 1 - 3 - 2) \
+        + 3 * viz.PICKUP_FRAMES + viz.END_HOLD and moves == 9
+    for t, k in [(pickups[1], 35), (pickups[1], None), (pickups[2], None)]:  # mid-swap in the inventory, etc.
+        assert viz.draw(episode, t, k).size == viz.SIZE
+
+
+# ---------------------------------------------------------------------------
+# The gymnax interface and training (baselines/dqn.py)
+# ---------------------------------------------------------------------------
+
+PAPER_ARRAY = np.array([bx.PAPER_OBJECTS[name] for name in bx.OBJECTS])  # in the order of env.OBJECTS
+
+
+def test_gymnax_env():
+    """The gymnax interface steps like env.py, starts a new episode where one ends with the last observation in
+    info['final_observation'], vmaps over environments and over params (tasks), and applies a time limit."""
+    from boxman import gymnax_env
+
+    env, params = gymnax_env.make("BoxMan-v1", task=bx.BLUE, objects=bx.PAPER_OBJECTS, player=(8, 2))
+    obs, state = env.reset(jax.random.key(0), params)
+    assert obs.shape == bx.OBS_SHAPE and obs.dtype == np.uint8 and (state.boxman.player == np.array([8, 2])).all()
+    assert env.action_space(params).n == 5 and env.observation_space(params).shape == bx.OBS_SHAPE
+
+    # West onto the blue square at (8, 1), then pick it up: the episode ends there and a new one starts.
+    obs, state, reward, done, info = env.step(jax.random.key(1), state, 3, params)
+    assert (state.boxman.player == np.array([8, 1])).all() and not done and int(state.time) == 1
+    assert int(info["collected"]) == -1
+    expected, _, _ = bx.step(jax.random.key(0), bx.reset(jax.random.key(0), bx.BLUE, PAPER_ARRAY, (8, 1)), 4)
+    obs, state, reward, done, info = env.step(jax.random.key(2), state, 4, params)
+    assert done and info["terminated"] and not info["truncated"] and float(reward) == pytest.approx(bx.RMAX)
+    assert int(info["collected"]) == bx.OBJECTS.index("square_blue")
+    assert (np.asarray(info["final_observation"]) == np.asarray(bx.observe(expected))).all()  # the collected frame
+    assert int(state.time) == 0 and int(state.boxman.collected) == -1 and (state.boxman.player == np.array([8, 2])).all()
+
+    # vmap over tasks: the same pick-up is right for blue and wrong for purple.
+    tasks = jnp.stack([jnp.asarray(bx.BLUE), jnp.asarray(bx.PURPLE)])
+    batch = jax.vmap(lambda task: gymnax_env.EnvParams(task=task))(tasks)
+    _, states = jax.vmap(env.reset)(jax.random.split(jax.random.key(3), 2), batch)
+    states = jax.vmap(lambda s: gymnax_env.EnvState(dataclasses.replace(s.boxman, player=jnp.array([8, 1])), s.time))(states)
+    _, _, rewards, terminated, _ = jax.vmap(env.step, in_axes=(0, 0, None, 0))(
+        jax.random.split(jax.random.key(4), 2), states, 4, batch)
+    assert terminated.all() and rewards.tolist() == pytest.approx([bx.RMAX, bx.RMIN])
+
+    # A time limit truncates.
+    env, params = gymnax_env.make("BoxMan-v1", max_steps=2, objects=bx.PAPER_OBJECTS, player=(2, 2))
+    _, state = env.reset(jax.random.key(5), params)
+    for t in range(2):  # north twice: to (1, 2), then into the wall
+        _, state, _, done, info = env.step(jax.random.key(6 + t), state, 0, params)
+        assert not info["terminated"] and bool(info["truncated"]) == bool(done) == (t == 1)
+
+
+TINY = dict(TOTAL_TIMESTEPS=480, NUM_ENVS=4, BUFFER_SIZE=480, BUFFER_BATCH_SIZE=8, LEARNING_STARTS=96,
+            LOG_EVERY=240, TARGET_UPDATE_INTERVAL=96, EPSILON_ANNEAL_TIME=240)
+
+
 def test_dqn_smoke(tmp_path):
-    """A few hundred steps of DQN run end to end: training logs progress and learns, and the evaluation, the
-    recorded episode and the value map have the right shapes. (Tiny, as XLA's CPU convolutions are slow inside
-    the compiled loop; real runs belong on a GPU.)"""
-    import flax
-    from rl import dqn
+    """A few hundred steps of DQN, for two seeds at once, run end to end: training logs progress and learns, and
+    the run is saved with its evaluation, recorded episode and value map. (Tiny, as XLA's CPU convolutions are
+    slow inside the compiled loop; real runs belong on a GPU.)"""
+    from baselines import common, dqn
 
-    cfg = dqn.Config(total_steps=480, num_envs=4, buffer_size=480, batch_size=8, learning_starts=96, log_every=240,
-                     target_update=96, eps_steps=240)
-    history = []
-    train_state, buffer_state = jax.jit(dqn.make_train(cfg, history.append))(jax.random.key(0))
-    assert [h["timesteps"] for h in history] == [240, 480]
-    assert history[-1]["loss"] > 0 and np.isfinite(history[-1]["loss"]) and history[-1]["epsilon"] == pytest.approx(cfg.eps_end)
-    assert int(train_state.timesteps) == 480 and int(train_state.step) == (480 - 96) // 4  # one update per 4 steps
-    params = train_state.params
+    progress = []
+    config = {**dqn.CONFIG, **TINY, "NUM_SEEDS": 2, "PROGRESS": progress.append}
+    outs = jax.jit(jax.vmap(dqn.make_train(config)))(jax.random.split(jax.random.key(0), 2))
+    assert [int(m["timesteps"]) for m in progress] == [240, 240, 480, 480]  # each seed in turn
+    train_state = outs["runner_state"][0]
+    assert train_state.timesteps.tolist() == [480, 480] and train_state.n_updates.tolist() == [96, 96]  # 1 per 4 steps
+    assert float(progress[-1]["epsilon"]) == pytest.approx(config["EPSILON_FINISH"]) and float(progress[-1]["loss"]) > 0
+    params = jax.tree.map(lambda x: x[0], train_state.params)
     assert all(np.isfinite(x).all() for x in jax.tree.leaves(params))
-    assert jax.tree.leaves(flax.serialization.from_bytes(params, flax.serialization.to_bytes(params)))
+    assert not np.allclose(*[jax.tree.leaves(train_state.params)[0][i] for i in range(2)])  # the seeds differ
 
-    results = dqn.greedy_rollouts(cfg, params, jax.random.key(1), episodes=16, max_steps=10)
-    assert set(results) == {"mean_return", "success_rate", "mean_length", "ended"}
-    episode = dqn.record_episode(cfg, params, jax.random.key(2), max_steps=10)
-    assert episode.player.shape[1:] == (2,) and 2 <= len(episode.player) <= 11
-    assert (episode.objects[0] == dqn.TRAINING_OBJECTS).all()  # where the original training put them
-    values = dqn.cell_values(cfg, params, episode.objects[0])
+    del config["PROGRESS"]
+    env, env_params = common.make_env(config)
+    q = lambda obs: dqn.QNetwork(action_dim=5).apply(params, obs)
+    metrics = jax.tree.map(lambda x: x[0], outs["metrics"])
+    episode = common.save_run(tmp_path, config, params, metrics, env, env_params, lambda obs: q(obs).argmax(-1), q,
+                              figures=False)
+    assert (episode.objects[0] == PAPER_ARRAY).all()
+    assert set(json.loads((tmp_path / "eval.json").read_text())) == {"mean_return", "success_rate", "mean_length", "ended",
+                                                                    "training_steps"}
+    assert np.load(tmp_path / "history.npz")["timesteps"].tolist() == [240, 480]
+    values = np.load(tmp_path / "values.npz")["values"]
     assert values.shape == (10, 10) and np.isnan(values[bx.BOARD]).all() and np.isfinite(values[~bx.BOARD]).all()
+

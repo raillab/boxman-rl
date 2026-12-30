@@ -4,3 +4,5 @@ __pycache__/
 .idea/
 videos/
 runs/
+.DS_Store
+dist/

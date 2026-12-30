@@ -1,24 +1,41 @@
 [project]
-name = "gym-boxman"
+name = "boxman-rl"
 version = "0.1.0"
-description = "BoxMan gridworld in JAX with a Gymnasium interface"
-requires-python = ">=3.11,<3.13"
+description = "BoxMan: a fast pixel gridworld for reinforcement learning in JAX, with Gymnasium and gymnax interfaces"
+dynamic = ["readme"]  # README.md, with full links: see the end of this file
+license = "MIT"
+license-files = ["LICENSE", "src/boxman/assets/LICENSE.txt"]
+authors = [{ name = "Steven James" }]
+keywords = ["reinforcement learning", "gridworld", "environment", "jax", "gymnasium", "gymnax"]
+classifiers = [
+    "Intended Audience :: Science/Research",
+    "Programming Language :: Python :: 3",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+]
+requires-python = ">=3.11"
 dependencies = [
-    "jax",
+    "jax>=0.4.36",
     "numpy",
-    "gymnasium>=1.4",
 ]
 
+[project.urls]
+Repository = "https://github.com/raillab/boxman-rl"
+Documentation = "https://github.com/raillab/boxman-rl/blob/main/docs/environment.md"
+
 [project.optional-dependencies]
+# the Gymnasium interface (gym.py) and the BoxMan-v0/v1 registrations
+gym = ["gymnasium>=1.4"]
+# videos and stills
 viz = ["pillow", "imageio[ffmpeg]"]
 # figures of results (value functions) over the isometric board
-plots = ["gym-boxman[viz]", "scipy", "matplotlib"]
-# training agents (rl/): networks, optimiser and replay buffer
-train = ["flax", "optax", "flashbax"]
+plots = ["boxman-rl[viz]", "scipy", "matplotlib"]
 # JAX on an NVIDIA GPU (Linux): CUDA comes in the wheels, so only the NVIDIA driver is needed
 cuda = ["jax[cuda12]"]
+all = ["boxman-rl[gym,plots]"]  # everything but cuda, which is only for Linux with an NVIDIA GPU
 
 [dependency-groups]
+# the training scripts in baselines/ (not part of the package)
+baselines = ["boxman-rl[gym,viz,plots]", "flax", "optax", "flashbax"]
 dev = [
     "pytest",
     "scipy",
@@ -26,13 +43,33 @@ dev = [
     "gym==0.26.2",
     "pygame",
     "opencv-python-headless",
-    "gym-boxman[viz,plots,train]",
+    { include-group = "baselines" },
 ]
+
+[tool.uv]
+default-groups = ["dev"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+pythonpath = ["."]  # for baselines, which is not installed
 addopts = "-s"
 
+[tool.hatch.build.targets.wheel]
+packages = ["src/boxman"]
+
+[tool.hatch.build.targets.sdist]
+include = ["src/boxman", "README.md", "LICENSE"]
+
 [build-system]
-requires = ["hatchling"]
+requires = ["hatchling>=1.27", "hatch-fancy-pypi-readme"]
 build-backend = "hatchling.build"
+
+# PyPI shows the README without the repository around it, so its links to docs/ are made full there. If the repository
+# is somewhere else, change these addresses and the ones in [project.urls].
+[tool.hatch.metadata.hooks.fancy-pypi-readme]
+content-type = "text/markdown"
+fragments = [{ path = "README.md" }]
+substitutions = [
+    { pattern = '\]\((docs/media/[^)]+)\)', replacement = '](https://raw.githubusercontent.com/raillab/boxman-rl/main/\1)' },
+    { pattern = '\]\((docs/[^)]+)\)', replacement = '](https://github.com/raillab/boxman-rl/blob/main/\1)' },
+]

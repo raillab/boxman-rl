@@ -1,8 +1,8 @@
 """Turn a recorded BoxMan episode (see `env.save_episode`) into an isometric MP4, or one still frame.
 
-    python -m gym_boxman.viz episode.npz out.mp4
-    python -m gym_boxman.viz episode.npz out.png --frame 7
-    python -m gym_boxman.viz episode.npz out.png --trajectory      # the whole path in one still
+    python -m boxman.viz episode.npz out.mp4
+    python -m boxman.viz episode.npz out.png --frame 7
+    python -m boxman.viz episode.npz out.png --trajectory      # the whole path in one still
 
 Plain Python with Pillow; slow, and never used during training.
 """
@@ -18,9 +18,9 @@ from pathlib import Path
 import numpy as np
 from PIL import Image, ImageDraw, ImageFilter, ImageFont, ImageOps
 
-from gym_boxman import env as bx
+from boxman import env as bx
 
-ASSETS = Path(__file__).resolve().parents[1] / 'assets'  # all Kenney (CC0); see assets/LICENSE.txt
+ASSETS = Path(__file__).resolve().parent / 'assets'  # all Kenney (CC0); see assets/LICENSE.txt
 GRASS = ASSETS / 'platformerTile_48.png'   # the top of the island
 WALL_SIDES = GRASS                         # the inner wall cells: grass blocks...
 WALL_TOP = ASSETS / 'platformerTile_16.png'  # ...with the top of this mud block
@@ -98,6 +98,7 @@ FLASH = (14, 26)
 SPARKLES = (14, 36)
 FLIGHT = (22, 40)
 ARRIVE = (40, 48)
+REPLACE = (30, 40)                # an object already in the inventory makes way for the one arriving
 VERDICT = 44
 RISE = 90 * SCALE                 # how high above its cell the object pops
 START_HOLD, END_HOLD = 20, 60
@@ -331,7 +332,7 @@ def trajectories(episodes, path=None, decorations=True, sky=True, task=False, la
     canvas.alpha_composite(layer.resize(size, Image.LANCZOS))
     if task:
         banner = Image.new('RGBA', SIZE)
-        draw_task(banner, label or describe(episodes[0].task[0]))
+        draw_task(banner, label or task_label(episodes[0]))
         canvas.alpha_composite(banner.resize(size, Image.LANCZOS))
     if not sky:
         box, pad = canvas.getbbox(), 20 * zoom
@@ -358,8 +359,8 @@ def ghost_items(episode, items, ghosts):
             continue
         final = n == len(visits) - 1
         facing = facing_at(episode, t)
-        if final and collected >= 0:
-            pose = PLAYER.format('jump' if episode.task[0][collected] else 'hurt')
+        if final and collected >= 0 and verdict(episode, len(episode.player) - 1) != 0:
+            pose = PLAYER.format('jump' if verdict(episode, len(episode.player) - 1) > 0 else 'hurt')
         elif final or facing is None:
             pose = PLAYER.format('front' if facing is None else 'stand')
         else:
@@ -487,8 +488,46 @@ def progress(k, span):
     return min(max((k - span[0]) / (span[1] - span[0]), 0.0), 1.0)
 
 
+def is_multi(episode):
+    """Whether `episode` is from the multi-object game (`multi.py`)."""
+    return hasattr(episode, 'present')
+
+
+def presence(episode, t):
+    """Which objects are on the board in state t of `episode`: (6,) bool. (In the original game, all but the one
+    picked up.)"""
+    if is_multi(episode):
+        return np.asarray(episode.present[t], bool)
+    return np.arange(6) != episode.collected[t]
+
+
+def held(episode, t):
+    """The object in the inventory in state t of `episode` (an index), or -1."""
+    return int((episode.held if is_multi(episode) else episode.collected)[t])
+
+
+def verdict(episode, t):
+    """How the pick-up into state t of `episode` went: 1 good, -1 bad, or 0 for a pick-up in the multi-object game
+    that neither makes progress nor fails."""
+    if not is_multi(episode):
+        return 1 if episode.task[0][episode.collected[t]] else -1
+    if episode.rejecting[t][episode.q[t]]:
+        return -1
+    return 1 if episode.q[t] != episode.q[t - 1] else 0
+
+
+def task_label(episode, t=0):
+    """The task panel's text in state t of `episode`: its task mask described (see `describe`), or in the
+    multi-object game the objects wanted next (those last wanted, once it has ended)."""
+    if not is_multi(episode):
+        return describe(episode.task[0])
+    wanted = [s for s in range(t + 1) if np.any(episode.task[s])]
+    return describe(episode.task[wanted[-1] if wanted else t])
+
+
 def kind(episode, t):
-    """What happens in `episode` in the transition into state t: 'move', 'pickup' or 'end' (after a pick-up)."""
+    """What happens in `episode` in the transition into state t: 'move', 'pickup' or 'end' (after a pick-up: the
+    episode ends, or in the multi-object game the collected frame clears)."""
     if episode.collected[t - 1] >= 0:
         return 'end'
     return 'pickup' if episode.collected[t] >= 0 else 'move'
@@ -515,8 +554,8 @@ def character(episode, t, k, transition, frames_per_step):
         hop = 22 * math.sin(math.pi * progress(k, POP))
     elif transition == 'pickup' and k is not None and k < VERDICT:
         pose = PLAYER.format('front')  # watching the object fly off
-    elif episode.collected[t] >= 0 and (k is None or k >= VERDICT):
-        good = bool(episode.task[0][episode.collected[t]])
+    elif episode.collected[t] >= 0 and (k is None or k >= VERDICT) and verdict(episode, t) != 0:
+        good = verdict(episode, t) > 0
         pose = PLAYER.format('jump' if good else 'hurt')
         if good and k is not None:
             hop = 28 * math.sin(math.pi * progress(k, (VERDICT, PICKUP_FRAMES)))
@@ -544,34 +583,45 @@ def draw(episode, t, k=None, label=None, frames_per_step=FRAMES_PER_STEP):
     # Everything that stands on the island, drawn from back to front.
     items = []
     for r, c in np.argwhere(bx.BOARD[1:-1, 1:-1]) + 1:
-        items.append((r + c, 0, ledge(), screen((r, c))))
+        items.append((r + c, 0, ledge(), screen((r, c)), 1.0))
+    present = presence(episode, t)
     for i, name in enumerate(bx.OBJECTS):
         colour = COLOURS[name.split('_')[1]]
-        where = screen(episode.objects[t, i])
-        depth = sum(episode.objects[t, i])
-        if i == collected and picking:
-            if 0 < progress(k, GLOW) < 1:
-                items.append((depth, 1, glow(colour, progress(k, GLOW)), where))
-            if 0 < progress(k, RIPPLE) < 1:
-                items.append((depth, 1, ripple(colour, progress(k, RIPPLE)), where))
-        if i != collected or progress(pickup_k, POP) == 0:
-            items.append((depth, 2, shadow(30 * SCALE), where))
-            items.append((depth, 3, thing(name), where))
+        if i == collected:  # picked up from its cell before this step (it may have respawned elsewhere since)
+            where, depth = screen(episode.objects[t - 1, i]), sum(episode.objects[t - 1, i])
+            if picking and 0 < progress(k, GLOW) < 1:
+                items.append((depth, 1, glow(colour, progress(k, GLOW)), where, 1.0))
+            if picking and 0 < progress(k, RIPPLE) < 1:
+                items.append((depth, 1, ripple(colour, progress(k, RIPPLE)), where, 1.0))
+            if progress(pickup_k, POP) == 0:
+                items.append((depth, 2, shadow(30 * SCALE), where, 1.0))
+                items.append((depth, 3, thing(name), where, 1.0))
+        if present[i]:  # a respawned object fades in at its new cell as the old one reaches the inventory
+            alpha = progress(pickup_k, ARRIVE) if i == collected else 1.0
+            where, depth = screen(episode.objects[t, i]), sum(episode.objects[t, i])
+            items.append((depth, 2, shadow(30 * SCALE), where, alpha))
+            items.append((depth, 3, thing(name), where, alpha))
     player, cell, depth, hop = character(episode, t, k, transition, frames_per_step)
     x, y = screen(cell)
-    items.append((depth + 0.5, 2, shadow(max(14.0, 34 - hop) * SCALE), (x, y)))
-    items.append((depth + 0.5, 4, player, (x, y + 4 - hop)))
-    for _, _, item, position in sorted(items, key=lambda item: item[:2]):
-        paste(canvas, item, position)
+    items.append((depth + 0.5, 2, shadow(max(14.0, 34 - hop) * SCALE), (x, y), 1.0))
+    items.append((depth + 0.5, 4, player, (x, y + 4 - hop), 1.0))
+    for _, _, item, position, alpha in sorted(items, key=lambda item: item[:2]):
+        if alpha > 0:
+            paste(canvas, item, position, alpha)
 
-    # The collected object popping up and flying to the inventory, with its effects, on top of everything.
-    in_inventory = collected >= 0 and progress(pickup_k, FLIGHT) == 1
-    draw_hud(canvas, episode, collected if in_inventory else -1, progress(pickup_k, ARRIVE),
-             progress(pickup_k, (VERDICT, VERDICT + 8)), label)
+    # The collected object popping up and flying to the inventory, with its effects, on top of everything; it
+    # takes the place of whatever was there.
+    in_inventory = collected < 0 or progress(pickup_k, FLIGHT) == 1
+    before = held(episode, t - 1) if t > 0 and collected >= 0 else -1
+    draw_hud(canvas, episode, held(episode, t) if in_inventory else before, progress(pickup_k, ARRIVE),
+             progress(pickup_k, (VERDICT, VERDICT + 8)),
+             label or task_label(episode, t - 1 if picking and k < VERDICT else t),  # changes with the verdict
+             verdict(episode, t) if collected >= 0 else 0, before if picking and not in_inventory else -1,
+             progress(pickup_k, REPLACE))
     if picking and progress(k, POP) > 0 and progress(k, FLIGHT) < 1:
         name = bx.OBJECTS[collected]
         colour = COLOURS[name.split('_')[1]]
-        where = screen(episode.objects[t, collected])
+        where = screen(episode.objects[t - 1, collected])
         peak = (where[0], where[1] - RISE)
         if 0 < progress(k, FLASH) < 1:
             p = progress(k, FLASH)
@@ -651,32 +701,50 @@ def draw_sparkles(canvas, where, colour, p):
 
 
 def draw_task(canvas, task):
-    """`task` (text, e.g. 'blue AND NOT square') in a panel at the top of `canvas`."""
+    """`task` (text, e.g. 'blue AND NOT square') in a panel at the top of `canvas`: in smaller letters if it is long,
+    and on two lines if they would be too small, so that it clears the inventory."""
     text = 'TASK: ' + task
-    width = round(font(26).getlength(text)) + 56
+    room = 2 * INVENTORY[0] - SIZE[0] - 76  # for the text, with the panel centred and its margins
+
+    def fit(line, largest):
+        return min(largest, int(26 * room / font(26).getlength(line)))
+
+    size = fit(text, 26)
+    if size < 18 and ' ' in task:
+        spaces = [i for i, letter in enumerate(text) if letter == ' ' and text[:i].endswith((' OR', ' AND'))] or \
+                 [i for i, letter in enumerate(text) if letter == ' ']
+        middle = min(spaces, key=lambda i: abs(i - len(text) / 2))
+        text = text[:middle] + '\n' + text[middle + 1:]
+        size = min(fit(line, 16) for line in text.split('\n'))
+    size = max(size, 1)
+    width = round(max(font(size).getlength(line) for line in text.split('\n'))) + 56
     top, height = TASK_PANEL
     canvas.alpha_composite(panel(width, height), ((SIZE[0] - width) // 2, top))
-    ImageDraw.Draw(canvas).text((SIZE[0] // 2, top + (height - DEPTH) / 2), text, font=font(26), fill=TEXT_COLOUR,
-                                anchor='mm', stroke_width=2, stroke_fill=TEXT_OUTLINE)
+    ImageDraw.Draw(canvas).text((SIZE[0] // 2, top + (height - DEPTH) / 2), text, font=font(size), fill=TEXT_COLOUR,
+                                anchor='mm', align='center', stroke_width=2, stroke_fill=TEXT_OUTLINE)
 
 
-def draw_hud(canvas, episode, collected, arrival, verdict, label):
+def draw_hud(canvas, episode, collected, arrival, verdict, label, outcome=0, leaving=-1, leave=0.0):
     """The HUD on `canvas`: the task at the top (`label`, or worked out from the mask of `episode`), and in the
     corner the inventory slot, holding object `collected` (an index, or -1 for none) as it lands (`arrival` from
-    0 to 1), with the tick or cross popping up as `verdict` goes from 0 to 1."""
-    draw_task(canvas, label or describe(episode.task[0]))
+    0 to 1), with a tick (`outcome` 1) or cross (-1) popping up as `verdict` goes from 0 to 1. Object `leaving`
+    (or -1), already in the slot, rises and fades as `leave` goes from 0 to 1, making way for the next."""
+    draw_task(canvas, label or task_label(episode))
     left, top, width, height = INVENTORY
     canvas.alpha_composite(panel(width, height), (left, top))
     canvas.alpha_composite(panel(SLOT_WIDTH, SLOT_WIDTH, SLOT, 16), SLOT_CORNER)
-    if collected >= 0:
+    if leaving >= 0:
+        if leave < 1:
+            paste(canvas, icon(bx.OBJECTS[leaving], round(1 - 0.5 * leave, 2)),
+                  (SLOT_CENTRE[0], SLOT_CENTRE[1] - 24 * ease(leave)), alpha=1 - leave)
+    elif collected >= 0:
         if 0 < arrival < 1:  # the slot pops as the object lands in it
             paste(canvas, solid(FLASH_STAR, (255, 255, 255), round(0.2 * (1 - arrival) + 0.01, 3)), SLOT_CENTRE,
                   alpha=1 - arrival)
         paste(canvas, icon(bx.OBJECTS[collected], round(1 + 0.3 * math.sin(math.pi * arrival), 2)), SLOT_CENTRE)
-        if verdict > 0:
-            good = bool(episode.task[0][collected])
+        if verdict > 0 and outcome != 0:
             scale = 1.1 * (1 + 0.4 * math.sin(math.pi * verdict))
-            paste(canvas, sprite(TICK if good else CROSS, scale, 'centre'), VERDICT_CENTRE)
+            paste(canvas, sprite(TICK if outcome > 0 else CROSS, scale, 'centre'), VERDICT_CENTRE)
 
 
 def frames(episode, label=None, frames_per_step=FRAMES_PER_STEP):
@@ -708,13 +776,14 @@ def write_video(episode, path, label=None, fps=FPS, frames_per_step=FRAMES_PER_S
            sound_events(episode, frames_per_step) if audio else None)
 
 
-def write_video_together(episodes, path, label=None, fps=FPS, frames_per_step=FRAMES_PER_STEP):
-    """Write a silent video of several episodes played at once on one board (all with the same objects, e.g. from
+def write_video_together(episodes, path, label=None, fps=FPS, frames_per_step=FRAMES_PER_STEP, audio=False):
+    """Write a video of several episodes played at once on one board (all with the same objects, e.g. from
     different starts): every alien, a little see-through, goes through its own episode at its own pace, picking
     up with a glow and a jump for joy or a hurt look while the others carry on. The objects stay on the board, as
     several aliens may pick up the same one, and there is no inventory. The arguments are as for `write_video`,
-    with a list of episodes."""
-    encode(frames_together(episodes, label, frames_per_step), path, fps)
+    with a list of episodes, except that it is silent unless `audio` is True."""
+    encode(frames_together(episodes, label, frames_per_step), path, fps,
+           sound_events_together(episodes, frames_per_step) if audio else None)
 
 
 def encode(images, path, fps, sounds=None):
@@ -773,8 +842,23 @@ def draw_together(episodes, f, label=None, frames_per_step=FRAMES_PER_STEP):
         items.append((depth + 0.5, 4, player, (x, y + 4 - hop), TOGETHER_OPACITY))
     for _, _, item, position, alpha in sorted(items, key=lambda item: item[:2]):
         paste(canvas, item, position, alpha)
-    draw_task(canvas, label or describe(episodes[0].task[0]))
+    draw_task(canvas, label or task_label(episodes[0]))
     return canvas
+
+
+def sound_events_together(episodes, frames_per_step=FRAMES_PER_STEP):
+    """The sounds of `write_video_together`, as `sound_events` gives them for one episode: each alien's footsteps,
+    pop and jingle at its own times (no inventory click). Footsteps that land together play once; other sounds
+    that land together play once, louder by the square root of how many there are."""
+    timed = {}
+    for episode in episodes:
+        for frame, sound_file, volume in sound_events(episode, frames_per_step)[0]:
+            if sound_file != ARRIVE_SOUND:
+                timed.setdefault((frame, sound_file), []).append(volume)
+    events = [(frame, sound_file, volumes[0] if sound_file in FOOTSTEPS else volumes[0] * math.sqrt(len(volumes)))
+              for (frame, sound_file), volumes in sorted(timed.items(), key=lambda item: item[0][0])]
+    length = max(sum(n for _, n in schedule(episode, frames_per_step)) for episode in episodes)
+    return events, START_HOLD + length + END_HOLD
 
 
 def frames_together(episodes, label=None, frames_per_step=FRAMES_PER_STEP):
@@ -817,10 +901,11 @@ def sound_events(episode, frames_per_step=FRAMES_PER_STEP):
                 events.append((frame + round(when * frames_per_step), FOOTSTEPS[footsteps % 2], VOLUMES['footstep']))
                 footsteps += 1
         elif transition == 'pickup':
-            good = bool(episode.task[0][episode.collected[t]])
             events += [(frame + POP[0], POP_SOUND, VOLUMES['pop']),
-                       (frame + ARRIVE[0], ARRIVE_SOUND, VOLUMES['arrive']),
-                       (frame + VERDICT, GOOD_SOUND if good else BAD_SOUND, VOLUMES['verdict'])]
+                       (frame + ARRIVE[0], ARRIVE_SOUND, VOLUMES['arrive'])]
+            if verdict(episode, t) != 0:
+                events.append((frame + VERDICT, GOOD_SOUND if verdict(episode, t) > 0 else BAD_SOUND,
+                               VOLUMES['verdict']))
         frame += {'move': frames_per_step, 'pickup': PICKUP_FRAMES, 'end': 0}[transition]
     return events, frame + END_HOLD
 

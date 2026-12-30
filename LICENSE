@@ -1,0 +1,33 @@
+MIT License
+
+Copyright (c) 2026 Steven James
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+-------------------------------------------------------------------------------
+Third-party material
+
+- `reference/` is the original BoxMan code and sprites, by its authors, released
+  here under the MIT License above.
+- `boxman/assets/boxman_tables.npz` (the BoxMan-v0 observations) is built from
+  the sprites of the original BoxMan, github.com/geraudnt/boolean_composition.
+- The other files in `boxman/assets/` are by Kenney (kenney.nl), CC0; see
+  `boxman/assets/LICENSE.txt`.
+- `LogWrapper` in `boxman/gymnax_env.py` is adapted from gymnax
+  (github.com/RobertTLange/gymnax), Apache License 2.0.

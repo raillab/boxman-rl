@@ -7,7 +7,7 @@ and work under `jit` and `vmap` (over environments and over tasks).
 import os
 import sys
 import types
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 import jax
@@ -31,7 +31,7 @@ FREE_CELLS = np.argwhere(~BOARD)  # (58, 2), in the reference's order
 OBJECTS = ['square_purple', 'circle_purple', 'square_beige', 'circle_beige', 'square_blue', 'circle_blue']
 
 # Actions: 0 north, 1 east, 2 south, 3 west, 4 stay (picks up when on an object).
-MOVES = np.array([(-1, 0), (0, 1), (1, 0), (0, -1), (0, 0)])
+MOVES = np.array([(-1, 0), (0, 1), (1, 0), (0, -1), (0, 0)], np.int32)
 STAY = 4
 
 RMIN, RMAX = -0.1, 2.0
@@ -45,8 +45,8 @@ BLUE = np.array([False, False, False, False, True, True])
 ANY = np.ones(6, bool)
 
 OBS_SHAPE = (84, 84, 3)
-REFERENCE_DIR = Path(__file__).resolve().parents[1] / 'reference'
-ASSETS = Path(__file__).resolve().parents[1] / 'assets'
+REFERENCE_DIR = Path(__file__).resolve().parents[2] / 'reference'  # in the repository only, for building the tables
+ASSETS = Path(__file__).resolve().parent / 'assets'
 # Observations are drawn with the Kenney sprites the visualiser uses (the default, BoxMan-v1) or, for comparison
 # with the published results, with the original sprites, matching the reference (BoxMan-v0).
 SPRITES = ('original', 'kenney')
@@ -71,6 +71,9 @@ def reset(key, task, objects=None, player=None):
 
     Pass `objects` and/or `player` (row, column arrays) to fix them, e.g. from `start_positions`.
     """
+    task = jnp.asarray(task, bool)
+    if task.shape != (len(OBJECTS),):
+        raise ValueError(f'a task is a mask over the {len(OBJECTS)} objects, not an array of shape {task.shape}')
     key_objects, key_player = jax.random.split(key)
     if objects is None:
         objects = jnp.asarray(FREE_CELLS)[jax.random.choice(key_objects, len(FREE_CELLS), (6,), replace=False)]
@@ -79,7 +82,7 @@ def reset(key, task, objects=None, player=None):
     return State(
         player=jnp.asarray(player, jnp.int32),
         objects=jnp.asarray(objects, jnp.int32),
-        task=jnp.asarray(task, bool),
+        task=task,
         collected=jnp.int32(-1),
         action=jnp.int32(STAY),
     )
@@ -97,7 +100,7 @@ def step(key, state, action, slip_prob=0.0, end_on_pickup=True):
     key_slip, key_direction = jax.random.split(key)
     action = jnp.asarray(action, jnp.int32)
     slips = (action != STAY) & (jax.random.uniform(key_slip) < slip_prob)
-    action = jnp.where(slips, (action + jax.random.randint(key_direction, (), 1, 4)) % 4, action)
+    action = jnp.where(slips, (action + jax.random.randint(key_direction, (), 1, 4, jnp.int32)) % 4, action)
 
     over = state.collected >= 0
     on_object = jnp.all(state.objects == state.player, axis=1)
@@ -108,7 +111,7 @@ def step(key, state, action, slip_prob=0.0, end_on_pickup=True):
 
     terminated = collected >= 0 if end_on_pickup else over
     satisfied = state.task[jnp.maximum(collected, 0)]
-    reward = jnp.where(terminated & satisfied, RMAX, RMIN)
+    reward = jnp.where(terminated & satisfied, RMAX, RMIN).astype(jnp.float32)
     state = State(
         player=jnp.where(blocked, state.player, target),
         objects=state.objects,
@@ -135,11 +138,42 @@ def start_positions(positions):
     return np.array(named['player']), np.array([named[name] for name in OBJECTS])
 
 
+def fixed_start(objects, player, positions, random_player):
+    """(objects, player) to pass to `reset` (None where they are random), from either `objects` and `player`
+    given by name, or `positions`, all start positions as one dict (see `start_positions`)."""
+    if positions is not None:
+        if objects is not None or player is not None:
+            raise ValueError('give either objects and player, or start_positions, not both')
+        player, objects = start_positions(positions)
+    if isinstance(objects, dict):
+        if sorted(objects) != sorted(OBJECTS):
+            raise ValueError(f'objects must give a cell for each of {OBJECTS}')
+        objects = [objects[name] for name in OBJECTS]
+    cells = ([] if objects is None else [tuple(cell) for cell in np.asarray(objects).reshape(6, 2)]) + \
+            ([] if player is None else [tuple(np.asarray(player).reshape(2))])
+    free = set(map(tuple, FREE_CELLS))
+    if any(cell not in free for cell in cells):
+        raise ValueError('objects and the player must start on free cells of the board, not walls')
+    if objects is not None and len(set(cells[:6])) < 6:
+        raise ValueError('objects must start on distinct cells')
+    return (None if objects is None else np.asarray(objects).reshape(6, 2),
+            None if player is None or (positions is not None and random_player) else np.asarray(player).reshape(2))
+
+
 # Where the objects were in the papers' experiments. The extension code fixes them with 'crate' names, which the
 # reference's sorted matching places differently from what the names say (its 'player' entry lands on the purple
 # square, for example); these are the cells the objects really had. The player started at random.
 PAPER_OBJECTS = {'square_purple': (6, 3), 'circle_purple': (7, 7), 'square_beige': (1, 1), 'circle_beige': (1, 7),
                  'square_blue': (8, 1), 'circle_blue': (1, 8)}
+
+
+def all_player_positions(state):
+    """Copies of `state`, one per free cell (in the order of FREE_CELLS), with the player moved there and nothing
+    collected: for drawing a value per cell, e.g. `jax.vmap(observe)(all_player_positions(state))`."""
+    n = len(FREE_CELLS)
+    copies = jax.tree.map(lambda x: jnp.broadcast_to(x, (n, *jnp.shape(x))), state)
+    return replace(copies, player=jnp.asarray(FREE_CELLS, jnp.int32),
+                   collected=jnp.full(n, -1, jnp.int32), action=jnp.full(n, STAY, jnp.int32))
 
 
 # ---------------------------------------------------------------------------
@@ -168,23 +202,26 @@ def _load_tables(sprites):
     return _tables[sprites]
 
 
-def observe(state, sprites=DEFAULT_SPRITES):
+def observe(state, sprites=DEFAULT_SPRITES, present=None):
     """The 84x84x3 uint8 observation: the board drawn with the Kenney sprites the visualiser uses, or with
-    sprites='original' the one the reference gives (after `WarpFrame`), to within 1 per pixel. The one difference
-    from the reference: after a pick-up the frame shows only the collected object, without the player on top.
+    sprites='original' the one the reference gives (after `WarpFrame`), to within 1 per pixel. After a
+    pick-up the frame shows the collected object, full screen; the original sprites also have the player drawn over
+    it, as in the reference.
+    `present` ((6,) bool, all by default) leaves out the objects that are not on the board (see `multi.py`).
     """
+    present = jnp.ones(6, bool) if present is None else present
     tables = {name: jnp.asarray(table) for name, table in _load_tables(sprites).items()}
 
     def add(frame, patch, cell):
-        start = (tables['starts'][cell, 0], tables['starts'][cell, 1], 0)
+        start = (tables['starts'][cell, 0], tables['starts'][cell, 1], jnp.int32(0))
         window = jax.lax.dynamic_slice(frame, start, patch.shape)
         return jax.lax.dynamic_update_slice(frame, window + patch, start)
 
     frame = tables['background']
     cells = state.objects[:, 0] * 10 + state.objects[:, 1]
     for i in range(6):
-        frame = add(frame, tables['objects'][i, cells[i]], cells[i])
-    on_object = jnp.all(state.objects == state.player, axis=1)
+        frame = add(frame, tables['objects'][i, cells[i]] * present[i], cells[i])
+    on_object = jnp.all(state.objects == state.player, axis=1) & present
     under = jnp.where(on_object.any(), jnp.argmax(on_object) + 1, 0)
     player_cell = state.player[0] * 10 + state.player[1]
     frame = add(frame, tables['player'][under, player_cell], player_cell)
@@ -283,12 +320,9 @@ def reference_drawing():
         return env._draw_screen(env._surface)
 
     def draw_collected(objects, i):
-        # The object picked up, full screen. This deliberately differs from the reference, which draws the
-        # full-screen player over the object so that only its edges show (a bug).
+        # The object picked up, full screen, with the full-screen player over it so that only its edges show.
         draw(objects[i], objects)
-        env.step(STAY)
-        env.render_group.remove(env.player)
-        return env._draw_screen(env._surface)
+        return env.step(STAY)[0]
 
     return draw, draw_collected
 
@@ -376,7 +410,11 @@ def save_episode(path, states):
 
 
 def load_episode(path):
+    """A saved episode: stacked `State`s, or `multi.State`s for a multi-object episode."""
     with np.load(path) as data:
+        if 'present' in data.files:
+            from boxman.multi import State as MultiState
+            return MultiState(**{name: data[name] for name in data.files})
         return State(**{name: data[name] for name in data.files})
 
 
