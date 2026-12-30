@@ -10,7 +10,7 @@ It was introduced in ["Composing Value Functions in Reinforcement Learning"](htt
 
 - [The environment](docs/environment.md): the rules, tasks and options, and every way to run it (Gymnasium, vectorised Gymnasium, gymnax, plain JAX functions, and episodes with several pick-ups).
 - [Videos and figures](docs/visualisation.md): recording episodes, and making videos, stills, trajectory images and value-function plots.
-- [Training agents](docs/training.md): the DQN, PPO and PQN scripts, their results, and looking at what they learned.
+- [Training agents](docs/training.md): the DQN, PPO and PQN scripts, their results, and how to train in your own code, in JAX or PyTorch.
 
 ## Install
 
@@ -69,6 +69,35 @@ There are several ways to run it, depending on your training code:
 | [`gymnax_env.make("BoxMan-v1")`](docs/environment.md#gymnax) | training loops written wholly in JAX, such as PureJaxRL |
 | [`env.reset`, `env.step`, `env.observe`](docs/environment.md#plain-jax-functions) | your own JAX code |
 | [`boxman.multi`](docs/environment.md#several-pick-ups-per-episode) | episodes that need several pick-ups |
+
+## Train an agent
+
+In PyTorch, with Stable-Baselines3 (`pip install stable-baselines3`):
+
+```python
+import gymnasium
+from stable_baselines3 import DQN
+
+import boxman  # registers the environments
+from boxman import env as bx
+
+# The environment
+env = gymnasium.make("BoxMan-v1", task=bx.BLUE, objects=bx.PAPER_OBJECTS, max_steps=100)
+
+# Set up the training: DQN with a convolutional network, on the GPU if there is one
+model = DQN("CnnPolicy", env, learning_rate=1e-4, buffer_size=50_000, learning_starts=10_000, batch_size=128,
+            train_freq=4, target_update_interval=1_000, exploration_fraction=0.5, exploration_final_eps=0.01,
+            seed=0, verbose=1)
+
+# Train
+model.learn(total_timesteps=200_000, log_interval=1_000)  # print progress every 1,000 episodes
+
+# Save the model, and load it again
+model.save("boxman_pytorch")
+model = DQN.load("boxman_pytorch")
+```
+
+[Training in your own code](docs/training.md#training-in-your-own-code) has this example in full, and the same in JAX, where the whole run is compiled and takes about 30 seconds on a GPU.
 
 ## Gallery
 
